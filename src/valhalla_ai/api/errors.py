@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+from uuid import uuid4
+
+from fastapi import Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette import status
+
+from valhalla_ai.api.schemas import ErrorEnvelope
+from valhalla_ai.orchestration.service import OrchestrationError
+
+ERROR_STATUS = {
+    "INVALID_REQUEST": status.HTTP_400_BAD_REQUEST,
+    "OLLAMA_UNAVAILABLE": status.HTTP_503_SERVICE_UNAVAILABLE,
+    "MODEL_UNAVAILABLE": status.HTTP_503_SERVICE_UNAVAILABLE,
+    "INFERENCE_TIMEOUT": status.HTTP_504_GATEWAY_TIMEOUT,
+    "INFERENCE_FAILED": status.HTTP_502_BAD_GATEWAY,
+    "OUTPUT_TRUNCATED": status.HTTP_502_BAD_GATEWAY,
+    "EMPTY_MODEL_RESPONSE": status.HTTP_502_BAD_GATEWAY,
+    "REASONING_OUTPUT_LEAK": status.HTTP_502_BAD_GATEWAY,
+    "DATABASE_ERROR": status.HTTP_500_INTERNAL_SERVER_ERROR,
+    "OFFLINE_POLICY_VIOLATION": status.HTTP_500_INTERNAL_SERVER_ERROR,
+    "INTERNAL_ERROR": status.HTTP_500_INTERNAL_SERVER_ERROR,
+}
+
+
+def request_id(request: Request) -> str:
+    value = getattr(request.state, "request_id", None)
+    if isinstance(value, str):
+        return value
+    generated = str(uuid4())
+    request.state.request_id = generated
+    return generated
+
+
+def error_response(
+    *,
+    code: str,
+    message: str,
+    request_id_value: str | None,
+    details: dict | None = None,
+) -> JSONResponse:
+    envelope = ErrorEnvelope(
+        error={
+            "code": code,
+            "message": message,
+            "request_id": request_id_value,
+            "details": details or {},
+        }
+    )
+    return JSONResponse(
+        status_code=ERROR_STATUS.get(code, status.HTTP_500_INTERNAL_SERVER_ERROR),
+        content=envelope.model_dump(),
+    )
+
+
+async def orchestration_exception_handler(
+    request: Request,
+    exc: OrchestrationError,
+) -> JSONResponse:
+    return error_response(
+        code=exc.code,
+        message=exc.message,
+        request_id_value=request_id(request),
+        details=exc.details,
+    )
+
+
+async def validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    return error_response(
+        code="INVALID_REQUEST",
+        message="Request validation failed.",
+        request_id_value=request_id(request),
+        details={"errors": exc.errors()},
+    )

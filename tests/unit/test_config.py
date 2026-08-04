@@ -1,0 +1,42 @@
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from valhalla_ai.config import OfflinePolicyViolation, Settings, load_settings
+
+
+def test_environment_overrides(tmp_path):
+    config = tmp_path / "offline.yaml"
+    config.write_text("profile: offline\n", encoding="utf-8")
+    settings = load_settings(
+        config,
+        {
+            "VALHALLA_AI_OLLAMA_URL": "http://localhost:11434",
+            "VALHALLA_AI_LIGHT_MODEL": "qwen3:4b-test",
+            "VALHALLA_AI_GENERAL_MODEL": "qwen3:8b-test",
+            "VALHALLA_AI_DATABASE_PATH": str(tmp_path / "custom.db"),
+            "VALHALLA_AI_REQUEST_TIMEOUT": "12",
+        },
+    )
+    assert settings.models.lightweight == "qwen3:4b-test"
+    assert settings.ollama.timeout_seconds == 12
+    assert settings.storage.database_path == tmp_path / "custom.db"
+
+
+def test_default_lightweight_model_is_instruct():
+    settings = Settings()
+    assert settings.models.lightweight == "qwen3:4b-instruct"
+    assert settings.model_aliases["local-fast"] == "qwen3:4b-instruct"
+    assert settings.model_aliases["local-general"] == "qwen3:8b"
+
+
+def test_offline_policy_rejects_remote_ollama_url():
+    settings = Settings(ollama={"base_url": "https://example.com"})
+    with pytest.raises(OfflinePolicyViolation):
+        settings.enforce_offline_policy()
+
+
+def test_phase_one_rejects_non_offline_profile():
+    with pytest.raises(ValidationError):
+        Settings(profile="cloud")

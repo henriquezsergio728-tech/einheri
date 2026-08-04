@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from starlette.responses import Response
+
+from valhalla_ai.api.errors import (
+    error_response,
+    orchestration_exception_handler,
+    validation_exception_handler,
+)
+from valhalla_ai.api.routes_chat import get_service_dependency
+from valhalla_ai.api.routes_chat import router as chat_router
+from valhalla_ai.api.routes_health import (
+    get_provider_dependency,
+    get_settings_dependency,
+)
+from valhalla_ai.api.routes_health import (
+    router as health_router,
+)
+from valhalla_ai.config import SERVICE_NAME, get_settings
+from valhalla_ai.logging import configure_logging
+from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
+from valhalla_ai.providers.ollama import OllamaProvider
+from valhalla_ai.storage.repository import TelemetryRepository
+
+
+def create_app() -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        settings = get_settings()
+        configure_logging(settings.log_level)
+        provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
+        telemetry = TelemetryRepository(
+            settings.storage.database_path, settings.storage.log_content
+        )
+        service = OrchestrationService(settings, provider, telemetry)
+        app.state.settings = settings
+        app.state.provider = provider
+        app.state.service = service
+        yield
+        await provider.close()
+
+    api = FastAPI(title="Valhalla AI Mesh", version="0.1.0", lifespan=lifespan)
+    _install_routes(api)
+    return api
+
+
+def create_test_app(settings, provider) -> FastAPI:
+    api = FastAPI(title="Valhalla AI Mesh", version="0.1.0")
+    telemetry = TelemetryRepository(settings.storage.database_path, settings.storage.log_content)
+    api.state.settings = settings
+    api.state.provider = provider
+    api.state.service = OrchestrationService(settings, provider, telemetry)
+    _install_routes(api)
+    return api
+
+
+def _install_routes(api: FastAPI) -> None:
+    @api.middleware("http")
+    async def request_boundaries(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ):
+        request.state.request_id = request.headers.get("x-request-id") or str(uuid4())
+        settings = (
+            request.app.state.settings if hasattr(request.app.state, "settings") else get_settings()
+        )
+        content_length = request.headers.get("content-length")
+        if content_length and int(content_length) > settings.limits.max_body_bytes:
+            return error_response(
+                code="INVALID_REQUEST",
+                message="Request body is too large.",
+                request_id_value=request.state.request_id,
+            )
+        return await call_next(request)
+
+    async def _settings(request: Request):
+        return request.app.state.settings
+
+    async def _provider(request: Request):
+        return request.app.state.provider
+
+    async def _service(request: Request):
+        return request.app.state.service
+
+    api.dependency_overrides[get_settings_dependency] = _settings
+    api.dependency_overrides[get_provider_dependency] = _provider
+    api.dependency_overrides[get_service_dependency] = _service
+    api.add_exception_handler(OrchestrationError, orchestration_exception_handler)
+    api.add_exception_handler(RequestValidationError, validation_exception_handler)
+    api.include_router(health_router)
+    api.include_router(chat_router)
+
+    @api.get("/internal/ai/healthz")
+    async def internal_healthz() -> dict[str, str]:
+        return {"status": "ok", "service": SERVICE_NAME}
+
+
+app = create_app()

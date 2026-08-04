@@ -1,0 +1,29 @@
+profile: offline
+
+network:
+  allow_remote_providers: false
+  allow_web_access: false
+
+ollama:
+  base_url: http://127.0.0.1:11434
+  timeout_seconds: 180
+
+models:
+  lightweight: qwen3:4b-instruct
+  general: qwen3:8b
+
+routing:
+  default_model: lightweight
+  complexity_threshold: 4
+  allow_model_fallback: false
+
+storage:
+  database_path: ./data/valhalla-ai.db
+  log_content: false
+
+limits:
+  max_body_bytes: 262144
+  max_messages: 32
+  max_message_chars: 24000
+  max_prompt_chars: 64000
+  max_tokens_limit: 8192
