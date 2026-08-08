@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, HttpUrl, ValidationError, field_validator
+from pydantic import BaseModel, Field, HttpUrl, ValidationError, field_validator, model_validator
 
 SERVICE_NAME = "valhalla-ai"
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +36,125 @@ class ModelConfig(BaseModel):
         if "://" in clean or "/" in clean.split(":")[0]:
             raise ValueError("remote model identifiers are not allowed in offline profile")
         return clean
+
+
+class CloudPricingCeilingConfig(BaseModel):
+    input_usd_per_million_tokens: Decimal | None = None
+    output_usd_per_million_tokens: Decimal | None = None
+    safety_multiplier: Decimal = Decimal("1.25")
+    max_output_tokens: int = Field(default=512, ge=1)
+
+    @field_validator(
+        "input_usd_per_million_tokens",
+        "output_usd_per_million_tokens",
+        "safety_multiplier",
+    )
+    @classmethod
+    def non_negative_decimal(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and value < 0:
+            raise ValueError("cloud pricing ceiling values cannot be negative")
+        return value
+
+    @model_validator(mode="after")
+    def valid_multiplier(self) -> CloudPricingCeilingConfig:
+        if self.safety_multiplier <= 0:
+            raise ValueError("cloud cost safety multiplier must be positive")
+        return self
+
+
+class CloudConfig(BaseModel):
+    enabled: bool = False
+    gateway_url: HttpUrl | None = None
+    gateway_key: str | None = None
+    gateway_timeout_seconds: float = Field(default=120, gt=0, le=600)
+    fast_alias: str = "cloud-fast"
+    expert_alias: str = "cloud-expert"
+    escalation_mode: str = "manual"
+    auto_complexity_threshold: int = Field(default=7, ge=0, le=10)
+    allowed_sensitivities: list[str] = Field(default_factory=lambda: ["public", "private"])
+    pricing_ceiling: dict[str, CloudPricingCeilingConfig] = Field(
+        default_factory=lambda: {
+            "cloud-fast": CloudPricingCeilingConfig(max_output_tokens=512),
+            "cloud-expert": CloudPricingCeilingConfig(max_output_tokens=1200),
+        }
+    )
+
+    @field_validator("fast_alias", "expert_alias")
+    @classmethod
+    def cloud_alias_not_blank(cls, value: str) -> str:
+        clean = value.strip()
+        if clean not in {"cloud-fast", "cloud-expert"}:
+            raise ValueError("cloud aliases must be cloud-fast or cloud-expert")
+        return clean
+
+    @field_validator("escalation_mode")
+    @classmethod
+    def valid_escalation_mode(cls, value: str) -> str:
+        clean = value.strip().lower()
+        if clean not in {"manual", "auto"}:
+            raise ValueError("escalation_mode must be manual or auto")
+        return clean
+
+    @field_validator("allowed_sensitivities")
+    @classmethod
+    def valid_sensitivities(cls, values: list[str]) -> list[str]:
+        allowed = {"public", "private"}
+        clean = []
+        for value in values:
+            normalized = value.strip().lower()
+            if normalized not in allowed:
+                raise ValueError("cloud allowed_sensitivities may only include public or private")
+            clean.append(normalized)
+        return clean
+
+
+class BudgetsConfig(BaseModel):
+    mode: Literal["hard", "admission"] = "hard"
+    reservation_basis: Literal["configured_cost_ceiling", "fixed_alias_reservation"] = (
+        "configured_cost_ceiling"
+    )
+    daily_usd: Decimal = Field(default=Decimal("2.0"), gt=0)
+    per_request_usd: Decimal = Field(default=Decimal("0.25"), gt=0)
+    reservation_usd: dict[str, Decimal] = Field(
+        default_factory=lambda: {
+            "cloud-fast": Decimal("0.05"),
+            "cloud-expert": Decimal("0.25"),
+        }
+    )
+
+    @model_validator(mode="after")
+    def validate_budget_mode(self) -> BudgetsConfig:
+        if self.mode == "hard":
+            self.reservation_basis = "configured_cost_ceiling"
+            return self
+        self.reservation_basis = "fixed_alias_reservation"
+        for alias in ("cloud-fast", "cloud-expert"):
+            value = self.reservation_usd.get(alias)
+            if value is None or value <= 0:
+                raise ValueError(f"reservation for {alias} must be positive")
+            if value > self.per_request_usd:
+                raise ValueError(f"reservation for {alias} exceeds per-request budget")
+        return self
+
+
+class PrivacyConfig(BaseModel):
+    content_logging: bool = False
+    critical_secret_action: str = "block"
+    credential_action: str = "redact"
+
+    @field_validator("critical_secret_action")
+    @classmethod
+    def critical_action(cls, value: str) -> str:
+        if value != "block":
+            raise ValueError("Phase 2 requires critical secrets to be blocked")
+        return value
+
+    @field_validator("credential_action")
+    @classmethod
+    def credential_action_valid(cls, value: str) -> str:
+        if value != "redact":
+            raise ValueError("Phase 2 requires credentials to be redacted")
+        return value
 
 
 class RoutingConfig(BaseModel):
@@ -71,16 +191,33 @@ class Settings(BaseModel):
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
     models: ModelConfig = Field(default_factory=ModelConfig)
+    cloud: CloudConfig = Field(default_factory=CloudConfig)
+    budgets: BudgetsConfig = Field(default_factory=BudgetsConfig)
+    privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
 
     @field_validator("profile")
     @classmethod
-    def offline_only(cls, value: str) -> str:
-        if value != "offline":
-            raise ValueError("Phase 1 only supports the offline profile")
-        return value
+    def supported_profile(cls, value: str) -> str:
+        clean = value.strip().lower()
+        if clean not in {"offline", "hybrid"}:
+            raise ValueError("profile must be offline or hybrid")
+        return clean
+
+    @model_validator(mode="after")
+    def validate_profile(self) -> Settings:
+        if self.profile == "offline" and self.cloud.enabled:
+            raise ValueError("offline profile cannot enable cloud")
+        if self.profile == "hybrid" and self.cloud.enabled:
+            if self.cloud.gateway_url is None:
+                raise ValueError("hybrid cloud requires cloud.gateway_url")
+            if not self.cloud.gateway_key:
+                raise ValueError("hybrid cloud requires a LiteLLM gateway key")
+            if self.cloud.fast_alias == self.cloud.expert_alias:
+                raise ValueError("cloud aliases must be distinct")
+        return self
 
     @field_validator("host")
     @classmethod
@@ -90,10 +227,10 @@ class Settings(BaseModel):
         return value.strip()
 
     def enforce_offline_policy(self) -> None:
-        if self.profile != "offline":
-            raise OfflinePolicyViolation("Only the offline profile is supported")
         if self.network.allow_remote_providers or self.network.allow_web_access:
-            raise OfflinePolicyViolation("Remote providers and web access are disabled in Phase 1")
+            raise OfflinePolicyViolation(
+                "Remote providers and web access are controlled by cloud policy"
+            )
         allowed_hosts = {
             "127.0.0.1",
             "localhost",
@@ -108,9 +245,29 @@ class Settings(BaseModel):
 
     @property
     def model_aliases(self) -> dict[str, str]:
+        aliases = {
+            "local-fast": self.models.lightweight,
+            "local-general": self.models.general,
+        }
+        if self.profile == "hybrid" and self.cloud.enabled:
+            aliases[self.cloud.fast_alias] = self.cloud.fast_alias
+            aliases[self.cloud.expert_alias] = self.cloud.expert_alias
+        return aliases
+
+    @property
+    def local_model_aliases(self) -> dict[str, str]:
         return {
             "local-fast": self.models.lightweight,
             "local-general": self.models.general,
+        }
+
+    @property
+    def cloud_model_aliases(self) -> dict[str, str]:
+        if self.profile != "hybrid" or not self.cloud.enabled:
+            return {}
+        return {
+            self.cloud.fast_alias: self.cloud.fast_alias,
+            self.cloud.expert_alias: self.cloud.expert_alias,
         }
 
 
@@ -131,29 +288,55 @@ def _parse_scalar(value: str) -> Any:
     try:
         return float(clean)
     except ValueError:
+        if clean.lower() in {"null", "none", "~"}:
+            return None
         return clean
 
 
 def _load_simple_yaml(path: Path) -> dict[str, Any]:
-    data: dict[str, Any] = {}
-    current_section: str | None = None
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+    lines = []
+    raw_lines = path.read_text(encoding="utf-8").splitlines()
+    for index, raw_line in enumerate(raw_lines):
         line = raw_line.split("#", 1)[0].rstrip()
-        if not line.strip():
-            continue
-        if not line.startswith(" ") and line.endswith(":"):
-            current_section = line[:-1].strip()
-            data[current_section] = {}
-            continue
-        if ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        if line.startswith(" ") and current_section:
-            data[current_section][key.strip()] = _parse_scalar(value)
+        if line.strip():
+            indent = len(line) - len(line.lstrip(" "))
+            lines.append((index, indent, line.strip()))
+
+    def parse_block(start: int, indent: int) -> tuple[Any, int]:
+        if start < len(lines) and lines[start][2].startswith("- "):
+            result: list[Any] = []
         else:
-            current_section = None
-            data[key.strip()] = _parse_scalar(value)
-    return data
+            result = {}
+        index = start
+        while index < len(lines):
+            _, current_indent, stripped = lines[index]
+            if current_indent < indent:
+                break
+            if current_indent > indent:
+                break
+            if stripped.startswith("- "):
+                if not isinstance(result, list):
+                    break
+                result.append(_parse_scalar(stripped[2:]))
+                index += 1
+                continue
+            if not isinstance(result, dict) or ":" not in stripped:
+                index += 1
+                continue
+            key, value = stripped.split(":", 1)
+            key = key.strip()
+            value = value.strip()
+            if value:
+                result[key] = _parse_scalar(value)
+                index += 1
+            else:
+                next_indent = lines[index + 1][1] if index + 1 < len(lines) else indent + 2
+                child, index = parse_block(index + 1, next_indent)
+                result[key] = child
+        return result, index
+
+    parsed, _ = parse_block(0, 0)
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
@@ -176,6 +359,55 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("models", {})["general"] = value
     if value := env.get("VALHALLA_AI_DATABASE_PATH"):
         merged.setdefault("storage", {})["database_path"] = value
+    if value := env.get("VALHALLA_AI_CLOUD_ENABLED"):
+        merged.setdefault("cloud", {})["enabled"] = _parse_scalar(value)
+    if value := env.get("VALHALLA_AI_CLOUD_ESCALATION_MODE"):
+        merged.setdefault("cloud", {})["escalation_mode"] = value
+    if value := env.get("VALHALLA_AI_LITELLM_URL"):
+        merged.setdefault("cloud", {})["gateway_url"] = value
+    if value := env.get("VALHALLA_AI_LITELLM_KEY"):
+        merged.setdefault("cloud", {})["gateway_key"] = value
+    if value := env.get("VALHALLA_AI_CLOUD_FAST_ALIAS"):
+        merged.setdefault("cloud", {})["fast_alias"] = value
+    if value := env.get("VALHALLA_AI_CLOUD_EXPERT_ALIAS"):
+        merged.setdefault("cloud", {})["expert_alias"] = value
+    if value := env.get("VALHALLA_AI_CLOUD_TIMEOUT"):
+        merged.setdefault("cloud", {})["gateway_timeout_seconds"] = float(value)
+    if value := env.get("VALHALLA_AI_CLOUD_AUTO_THRESHOLD"):
+        merged.setdefault("cloud", {})["auto_complexity_threshold"] = int(value)
+    if value := env.get("VALHALLA_AI_CLOUD_DAILY_BUDGET_USD"):
+        merged.setdefault("budgets", {})["daily_usd"] = value
+    if value := env.get("VALHALLA_AI_CLOUD_PER_REQUEST_BUDGET_USD"):
+        merged.setdefault("budgets", {})["per_request_usd"] = value
+    if value := env.get("VALHALLA_AI_CLOUD_BUDGET_MODE"):
+        merged.setdefault("budgets", {})["mode"] = value
+    reservations = dict(merged.setdefault("budgets", {}).get("reservation_usd", {}))
+    if value := env.get("VALHALLA_AI_CLOUD_FAST_RESERVATION_USD"):
+        reservations["cloud-fast"] = float(value)
+    if value := env.get("VALHALLA_AI_CLOUD_EXPERT_RESERVATION_USD"):
+        reservations["cloud-expert"] = float(value)
+    if reservations:
+        merged.setdefault("budgets", {})["reservation_usd"] = reservations
+    pricing = dict(merged.setdefault("cloud", {}).get("pricing_ceiling", {}))
+    for alias, prefix in (
+        ("cloud-fast", "VALHALLA_AI_CLOUD_FAST"),
+        ("cloud-expert", "VALHALLA_AI_CLOUD_EXPERT"),
+    ):
+        alias_pricing = dict(pricing.get(alias, {}))
+        if value := env.get(f"{prefix}_INPUT_USD_PER_1M_CEILING"):
+            alias_pricing["input_usd_per_million_tokens"] = value
+        if value := env.get(f"{prefix}_OUTPUT_USD_PER_1M_CEILING"):
+            alias_pricing["output_usd_per_million_tokens"] = value
+        if value := env.get(f"{prefix}_MAX_OUTPUT_TOKENS"):
+            alias_pricing["max_output_tokens"] = int(value)
+        if value := env.get("VALHALLA_AI_CLOUD_COST_SAFETY_MULTIPLIER"):
+            alias_pricing["safety_multiplier"] = value
+        if alias_pricing:
+            pricing[alias] = alias_pricing
+    if pricing:
+        merged.setdefault("cloud", {})["pricing_ceiling"] = pricing
+    if value := env.get("VALHALLA_AI_CLOUD_CONTENT_LOGGING"):
+        merged.setdefault("privacy", {})["content_logging"] = _parse_scalar(value)
     return merged
 
 

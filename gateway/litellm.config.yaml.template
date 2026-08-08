@@ -1,0 +1,18 @@
+model_list:
+  - model_name: cloud-fast
+    litellm_params:
+      model: os.environ/VALHALLA_AI_OPENAI_FAST_MODEL
+      api_key: os.environ/OPENAI_API_KEY
+  - model_name: cloud-expert
+    litellm_params:
+      model: os.environ/VALHALLA_AI_OPENAI_EXPERT_MODEL
+      api_key: os.environ/OPENAI_API_KEY
+
+litellm_settings:
+  set_verbose: false
+  num_retries: 1
+  request_timeout: 120
+  drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

@@ -1,0 +1,63 @@
+profile: hybrid
+
+network:
+  allow_remote_providers: false
+  allow_web_access: false
+
+ollama:
+  base_url: http://127.0.0.1:11434
+  timeout_seconds: 180
+
+models:
+  lightweight: qwen3:4b-instruct
+  general: qwen3:8b
+
+cloud:
+  enabled: true
+  gateway_url: http://127.0.0.1:4000
+  gateway_timeout_seconds: 120
+  fast_alias: cloud-fast
+  expert_alias: cloud-expert
+  escalation_mode: manual
+  auto_complexity_threshold: 7
+  allowed_sensitivities:
+    - public
+    - private
+  pricing_ceiling:
+    cloud-fast:
+      input_usd_per_million_tokens: null
+      output_usd_per_million_tokens: null
+      safety_multiplier: 1.25
+      max_output_tokens: 512
+    cloud-expert:
+      input_usd_per_million_tokens: null
+      output_usd_per_million_tokens: null
+      safety_multiplier: 1.25
+      max_output_tokens: 1200
+
+budgets:
+  mode: hard
+  reservation_basis: configured_cost_ceiling
+  daily_usd: 2.00
+  per_request_usd: 0.25
+
+privacy:
+  content_logging: false
+  critical_secret_action: block
+  credential_action: redact
+
+routing:
+  default_model: lightweight
+  complexity_threshold: 4
+  allow_model_fallback: false
+
+storage:
+  database_path: ./data/valhalla-ai.db
+  log_content: false
+
+limits:
+  max_body_bytes: 262144
+  max_messages: 32
+  max_message_chars: 24000
+  max_prompt_chars: 64000
+  max_tokens_limit: 8192

@@ -11,17 +11,25 @@ from valhalla_ai.api.schemas import ChatMessage, ChatRequest
 from valhalla_ai.config import Settings, load_settings
 from valhalla_ai.orchestration.router import DeterministicRouter
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
+from valhalla_ai.providers.litellm import LiteLLMProvider
 from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.storage.database import check_writable
-from valhalla_ai.storage.repository import TelemetryRepository
+from valhalla_ai.storage.repository import BudgetRepository, TelemetryRepository
 
-app = typer.Typer(help="Valhalla AI Mesh Phase 1 local CLI.")
+app = typer.Typer(help="Valhalla AI Mesh local-first CLI.")
 
 
 async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProvider]:
     provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
+    cloud_provider = None
+    if settings.profile == "hybrid" and settings.cloud.enabled:
+        cloud_provider = LiteLLMProvider(
+            str(settings.cloud.gateway_url),
+            settings.cloud.gateway_key or "",
+            settings.cloud.gateway_timeout_seconds,
+        )
     telemetry = TelemetryRepository(settings.storage.database_path, settings.storage.log_content)
-    return OrchestrationService(settings, provider, telemetry), provider
+    return OrchestrationService(settings, provider, telemetry, cloud_provider), provider
 
 
 def _print_json(data: object) -> None:
@@ -89,6 +97,10 @@ def ask(
     prompt: Annotated[str, typer.Argument(help="Prompt to send to local Ollama.")],
     task_type: Annotated[str | None, typer.Option("--task-type")] = None,
     model: Annotated[str | None, typer.Option("--model")] = None,
+    mode: Annotated[str, typer.Option("--mode")] = "local_only",
+    allow_cloud: Annotated[bool, typer.Option("--allow-cloud")] = False,
+    sensitivity: Annotated[str, typer.Option("--sensitivity")] = "private",
+    fallback_to_local: Annotated[bool, typer.Option("--fallback-to-local")] = False,
     temperature: Annotated[float, typer.Option("--temperature")] = 0.2,
     max_tokens: Annotated[int, typer.Option("--max-tokens")] = 1000,
     as_json: Annotated[bool, typer.Option("--json")] = False,
@@ -104,6 +116,10 @@ def ask(
                     messages=[ChatMessage(role="user", content=prompt)],
                     task_type=task_type,
                     force_model=model,
+                    execution_mode=mode,
+                    allow_cloud=allow_cloud,
+                    sensitivity=sensitivity,
+                    fallback_to_local=fallback_to_local,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 ),
@@ -126,6 +142,14 @@ def ask(
         if as_json:
             _print_json(response.model_dump())
         else:
+            typer.echo(f"provider: {response.provider} alias: {response.model_alias}", err=True)
+            if response.cloud.used:
+                cost = response.cloud.actual_cost_usd
+                charged = response.cloud.charged_cost_usd
+                if cost is not None:
+                    typer.echo(f"cloud cost: ${cost:.6f}", err=True)
+                elif charged is not None:
+                    typer.echo(f"cloud charged reservation: ${charged:.6f}", err=True)
             typer.echo(response.content)
         return 0
 
@@ -148,7 +172,7 @@ def models(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
         else:
             for model in response.models:
                 typer.echo(
-                    f"{model.alias}\tollama\t{model.model}\t"
+                    f"{model.alias}\t{model.provider}\t{model.model}\t"
                     f"{'available' if model.available else 'missing'}"
                 )
         return 0
@@ -166,6 +190,93 @@ def history(limit: Annotated[int, typer.Option("--limit", min=1, max=100)] = 20)
             f"{item['created_at']}\t{item['status']}\t{item['selected_alias']}\t"
             f"{item['model']}\t{item['complexity_score']}\t{item['request_id']}"
         )
+
+
+@app.command("cloud-preview")
+def cloud_preview(
+    prompt: Annotated[str, typer.Argument(help="Prompt to preview for cloud transmission.")],
+    model: Annotated[str | None, typer.Option("--model")] = None,
+    mode: Annotated[str, typer.Option("--mode")] = "cloud_direct",
+    allow_cloud: Annotated[bool, typer.Option("--allow-cloud")] = False,
+    sensitivity: Annotated[str, typer.Option("--sensitivity")] = "private",
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show redacted cloud context and policy decisions without inference."""
+
+    async def run() -> int:
+        settings = load_settings()
+        service, provider = await _service(settings)
+        try:
+            response = await service.cloud_preview(
+                ChatRequest(
+                    messages=[ChatMessage(role="user", content=prompt)],
+                    force_model=model,
+                    execution_mode=mode,
+                    allow_cloud=allow_cloud,
+                    sensitivity=sensitivity,
+                )
+            )
+        finally:
+            await provider.close()
+        if as_json:
+            _print_json(response.model_dump())
+        else:
+            typer.echo(f"eligible: {response.eligible}")
+            if response.reason:
+                typer.echo(f"reason: {response.reason}")
+            typer.echo(f"selected_alias: {response.selected_alias}")
+            typer.echo(f"redacted: {response.redacted}")
+            for finding in response.findings:
+                typer.echo(f"finding: {finding.type} {finding.severity} x{finding.count}")
+            for message in response.messages:
+                typer.echo(f"{message.role}: {message.content}")
+            if response.budget:
+                typer.echo(
+                    "budget: reservation "
+                    f"${response.budget.get('reservation_usd', 0):.6f}, remaining "
+                    f"${response.budget.get('remaining_daily_usd', 0):.6f}"
+                )
+        return 0 if response.eligible else 1
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@app.command()
+def budget(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """Show today's cloud budget state using UTC day boundaries."""
+    settings = load_settings()
+    repo = BudgetRepository(settings.storage.database_path)
+    data = repo.summary(settings.budgets.daily_usd, settings.budgets.per_request_usd)
+    if as_json:
+        _print_json(data)
+    else:
+        typer.echo(f"daily limit: ${data['daily_limit_usd']:.2f}")
+        typer.echo(f"spent today: ${data['spent_today_usd']:.6f}")
+        typer.echo(f"active reservations: ${data['active_reservations_usd']:.6f}")
+        typer.echo(f"remaining: ${data['remaining_usd']:.6f}")
+        typer.echo(f"per request: ${data['per_request_limit_usd']:.2f}")
+
+
+@app.command()
+def usage(
+    days: Annotated[int, typer.Option("--days", min=1, max=90)] = 7,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Summarize local and cloud attempt telemetry."""
+    settings = load_settings()
+    repo = TelemetryRepository(settings.storage.database_path, settings.storage.log_content)
+    data = repo.usage_summary(days)
+    if as_json:
+        _print_json(data)
+    else:
+        for row in data["attempts"]:
+            typer.echo(
+                f"{row['provider']}\t{row['model_alias']}\t{row['status']}\t"
+                f"count={row['count']}\ttokens={row['total_tokens'] or 0}\t"
+                f"actual=${row['actual_cost_usd'] or 0:.6f}\t"
+                f"reserved=${row['reserved_cost_usd'] or 0:.6f}\t"
+                f"avg_ms={row['avg_latency_ms'] or 0:.0f}"
+            )
 
 
 @app.command()
@@ -200,6 +311,28 @@ def doctor() -> None:
                 failures += 0 if ok else 1
         finally:
             await provider.close()
+        if settings.profile == "offline" or not settings.cloud.enabled:
+            typer.echo("cloud: disabled")
+        else:
+            cloud = LiteLLMProvider(
+                str(settings.cloud.gateway_url),
+                settings.cloud.gateway_key or "",
+                settings.cloud.gateway_timeout_seconds,
+            )
+            try:
+                health = await cloud.health()
+                typer.echo(
+                    f"litellm: {'ok' if health.reachable else 'failed'} "
+                    f"({settings.cloud.gateway_url})"
+                )
+                failures += 0 if health.reachable else 1
+                aliases = {model.name for model in health.models}
+                for alias in settings.cloud_model_aliases:
+                    ok = alias in aliases
+                    typer.echo(f"cloud alias {alias}: {'ok' if ok else 'missing'}")
+                    failures += 0 if ok else 1
+            finally:
+                await cloud.close()
         return 0 if failures == 0 else 1
 
     raise typer.Exit(asyncio.run(run()))

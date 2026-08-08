@@ -1,22 +1,38 @@
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import UTC, datetime
+from decimal import Decimal
+from uuid import uuid4
 
-from valhalla_ai.api.schemas import ChatRequest, ChatResponse, ModelsResponse, RoutingInfo, Timing
+from valhalla_ai.api.schemas import (
+    AttemptInfo,
+    ChatMessage,
+    ChatRequest,
+    ChatResponse,
+    CloudInfo,
+    CloudPreviewResponse,
+    ModelsResponse,
+    RoutingInfo,
+    Timing,
+)
 from valhalla_ai.config import Settings
 from valhalla_ai.orchestration.router import DeterministicRouter, RouteDecision, UnknownModelAlias
+from valhalla_ai.privacy import scan_and_redact
 from valhalla_ai.providers.base import (
     ChatProvider,
+    CloudProviderError,
     ProviderChatRequest,
     ProviderEmptyResponse,
     ProviderInferenceError,
+    ProviderMalformedResponse,
     ProviderReasoningOutputLeak,
     ProviderTimeout,
     ProviderUnavailable,
 )
-from valhalla_ai.storage.repository import TelemetryRepository
+from valhalla_ai.storage.repository import BudgetExceeded, BudgetRepository, TelemetryRepository
 from valhalla_ai.telemetry.models import TelemetryRecord
 
 logger = logging.getLogger(__name__)
@@ -36,11 +52,15 @@ class OrchestrationService:
         settings: Settings,
         provider: ChatProvider,
         telemetry: TelemetryRepository,
+        cloud_provider: ChatProvider | None = None,
     ) -> None:
         self.settings = settings
         self.provider = provider
+        self.cloud_provider = cloud_provider
         self.telemetry = telemetry
+        self.budget = BudgetRepository(settings.storage.database_path)
         self.router = DeterministicRouter(settings)
+        self._budget_blocked_aliases: set[str] = set()
 
     async def route_prompt(
         self,
@@ -64,26 +84,183 @@ class OrchestrationService:
             ) from exc
 
     async def models(self) -> ModelsResponse:
-        configured = self.settings.model_aliases
+        configured = self.settings.local_model_aliases
         health = await self.provider.health()
         available = {model.name for model in health.models} if health.reachable else set()
+        models = [
+            {
+                "alias": alias,
+                "provider": "ollama",
+                "model": model,
+                "available": model in available,
+            }
+            for alias, model in configured.items()
+        ]
+        if self.settings.profile == "hybrid" and self.settings.cloud.enabled:
+            cloud_health = (
+                await self.cloud_provider.health() if self.cloud_provider is not None else None
+            )
+            cloud_available = (
+                {model.name for model in cloud_health.models}
+                if cloud_health and cloud_health.reachable
+                else set()
+            )
+            for alias in self.settings.cloud_model_aliases:
+                models.append(
+                    {
+                        "alias": alias,
+                        "provider": "litellm",
+                        "model": alias,
+                        "available": alias in cloud_available,
+                        "enabled": True,
+                        "gateway": str(self.settings.cloud.gateway_url),
+                        "physical_model": alias if alias in cloud_available else None,
+                    }
+                )
         return ModelsResponse(
             profile=self.settings.profile,
-            models=[
-                {
-                    "alias": alias,
-                    "provider": "ollama",
-                    "model": model,
-                    "available": model in available,
-                }
-                for alias, model in configured.items()
-            ],
+            models=models,
         )
 
     async def chat(self, request: ChatRequest, request_id: str) -> ChatResponse:
         started = time.perf_counter()
         prompt = "\n".join(message.content for message in request.messages)
         self._validate_limits(request, prompt)
+
+        if request.force_model in self.settings.cloud_model_aliases:
+            if request.execution_mode not in {"cloud_direct", "local_first"}:
+                raise OrchestrationError(
+                    "CLOUD_NOT_ALLOWED",
+                    "Cloud model aliases require a cloud-capable execution mode.",
+                )
+            if not request.allow_cloud:
+                raise OrchestrationError(
+                    "CLOUD_NOT_ALLOWED",
+                    "Cloud model aliases require allow_cloud=true.",
+                )
+            return await self._cloud_direct(request, request_id, started, request.force_model)
+        if request.force_model and request.force_model not in self.settings.local_model_aliases:
+            raise OrchestrationError("INVALID_REQUEST", "Unknown model alias.")
+
+        if request.execution_mode == "cloud_direct":
+            alias = request.force_model or self.settings.cloud.fast_alias
+            return await self._cloud_direct(request, request_id, started, alias)
+        if request.execution_mode == "local_then_cloud_review":
+            return await self._local_then_cloud_review(request, request_id, started)
+
+        local_response = await self._run_local(request, request_id, sequence=1)
+        should_escalate, trigger, reason = self._should_auto_escalate(request, local_response)
+        if request.execution_mode == "local_first" and should_escalate:
+            alias = self.settings.cloud.expert_alias
+            try:
+                return await self._cloud_direct(
+                    request,
+                    request_id,
+                    started,
+                    alias,
+                    trigger=trigger,
+                    reason=reason,
+                    prior_attempts=local_response.attempts,
+                )
+            except OrchestrationError as exc:
+                local_response.cloud = CloudInfo(
+                    used=False,
+                    attempted=True,
+                    sensitivity=request.sensitivity,
+                    fallback_to_local=True,
+                    error_code=exc.code,
+                )
+                local_response.attempts.append(
+                    AttemptInfo(
+                        sequence=2,
+                        provider="litellm",
+                        model_alias=alias,
+                        status="error",
+                        error_code=exc.code,
+                    )
+                )
+        total_ms = int((time.perf_counter() - started) * 1000)
+        local_response.timing.total_ms = total_ms
+        return local_response
+
+    async def cloud_preview(self, request: ChatRequest) -> CloudPreviewResponse:
+        prompt = "\n".join(message.content for message in request.messages)
+        self._validate_limits(request, prompt)
+        alias = self._selected_cloud_alias(request)
+        try:
+            self._validate_cloud_policy(request)
+        except OrchestrationError as exc:
+            return CloudPreviewResponse(
+                eligible=False,
+                selected_alias=alias,
+                sensitivity=request.sensitivity,
+                reason=exc.code,
+            )
+        scan = scan_and_redact(request.messages)
+        if request.sensitivity == "secret" or scan.blocked:
+            return CloudPreviewResponse(
+                eligible=False,
+                selected_alias=alias,
+                sensitivity=request.sensitivity,
+                redacted=scan.redacted,
+                findings=[finding.__dict__ for finding in scan.findings],
+                reason="critical_secret_detected",
+            )
+        try:
+            budget_plan = self._cloud_budget_plan(alias, scan.messages, request)
+        except OrchestrationError as exc:
+            return CloudPreviewResponse(
+                eligible=False,
+                selected_alias=alias,
+                sensitivity=request.sensitivity,
+                redacted=scan.redacted,
+                findings=[finding.__dict__ for finding in scan.findings],
+                messages=scan.messages,
+                reason=exc.code.lower(),
+                budget=exc.details,
+            )
+        budget = self.budget.preview(
+            model_alias=alias,
+            reservation_usd=budget_plan["reservation_usd"],
+            daily_limit_usd=self.settings.budgets.daily_usd,
+            per_request_usd=self.settings.budgets.per_request_usd,
+            mode=self.settings.budgets.mode,
+            reservation_basis=self.settings.budgets.reservation_basis,
+        )
+        budget["input_token_upper_bound"] = budget_plan["input_token_upper_bound"]
+        budget["max_output_tokens"] = budget_plan["max_output_tokens"]
+        return CloudPreviewResponse(
+            eligible=bool(budget["allowed"]),
+            selected_alias=alias,
+            sensitivity=request.sensitivity,
+            redacted=scan.redacted,
+            findings=[finding.__dict__ for finding in scan.findings],
+            messages=scan.messages,
+            budget=budget,
+            reason=None if budget["allowed"] else "cloud_budget_exceeded",
+        )
+
+    async def _ensure_model_available(self, model_name: str) -> None:
+        health = await self.provider.health()
+        if not health.reachable:
+            raise ProviderUnavailable(health.error or "Ollama is not reachable")
+        available = {model.name for model in health.models}
+        if model_name not in available:
+            raise OrchestrationError(
+                "MODEL_UNAVAILABLE",
+                "The selected local model is not installed.",
+                {"model": model_name},
+            )
+
+    async def _run_local(
+        self,
+        request: ChatRequest,
+        request_id: str,
+        *,
+        sequence: int,
+    ) -> ChatResponse:
+        started = time.perf_counter()
+        prompt = "\n".join(message.content for message in request.messages)
         decision = await self.route_prompt(
             prompt,
             request.task_type,
@@ -93,12 +270,7 @@ class OrchestrationService:
         status = "success"
         error_code: str | None = None
         error_message: str | None = None
-        response_content: str | None = None
-        provider_ms: int | None = None
-        usage_prompt: int | None = None
-        usage_completion: int | None = None
-        usage_total: int | None = None
-
+        provider_response = None
         try:
             await self._ensure_model_available(decision.selected_model)
             provider_response = await self.provider.chat(
@@ -112,12 +284,18 @@ class OrchestrationService:
                 )
             )
             provider_ms = provider_response.latency_ms
-            response_content = provider_response.content
-            usage_prompt = provider_response.usage.prompt_tokens
-            usage_completion = provider_response.usage.completion_tokens
-            usage_total = provider_response.usage.total_tokens
             total_ms = int((time.perf_counter() - started) * 1000)
-            result = ChatResponse(
+            attempt = AttemptInfo(
+                sequence=sequence,
+                provider="ollama",
+                model_alias=decision.selected_alias,
+                status="success",
+                latency_ms=provider_ms,
+            )
+            self._record_attempt(
+                request_id, request.execution_mode, decision, attempt, provider_response
+            )
+            return ChatResponse(
                 request_id=request_id,
                 model_alias=decision.selected_alias,
                 model=decision.selected_model,
@@ -130,9 +308,15 @@ class OrchestrationService:
                     complexity_score=decision.complexity_score,
                     reason=decision.reason,
                     forced=decision.forced,
+                    trigger="local_route",
                 ),
+                cloud=CloudInfo(
+                    used=False,
+                    attempted=False,
+                    sensitivity=request.sensitivity,
+                ),
+                attempts=[attempt],
             )
-            return result
         except ProviderUnavailable as exc:
             status, error_code, error_message = "error", "OLLAMA_UNAVAILABLE", str(exc)
             raise OrchestrationError(
@@ -161,20 +345,12 @@ class OrchestrationService:
                 },
             ) from exc
         except ProviderReasoningOutputLeak as exc:
-            status = "error"
-            error_code = "REASONING_OUTPUT_LEAK"
-            error_message = str(exc)
+            status, error_code, error_message = "error", "REASONING_OUTPUT_LEAK", str(exc)
             raise OrchestrationError(
                 error_code,
                 error_message,
-                {
-                    "model": decision.selected_model,
-                    "finish_reason": exc.finish_reason,
-                },
+                {"model": decision.selected_model, "finish_reason": exc.finish_reason},
             ) from exc
-        except OrchestrationError as exc:
-            status, error_code, error_message = "error", exc.code, exc.message
-            raise
         finally:
             total_ms = int((time.perf_counter() - started) * 1000)
             self._record_telemetry(
@@ -192,41 +368,381 @@ class OrchestrationService:
                     status=status,
                     prompt_chars=len(prompt),
                     message_count=len(request.messages),
-                    prompt_tokens=usage_prompt,
-                    completion_tokens=usage_completion,
-                    total_tokens=usage_total,
-                    provider_latency_ms=provider_ms,
+                    prompt_tokens=provider_response.usage.prompt_tokens
+                    if provider_response
+                    else None,
+                    completion_tokens=(
+                        provider_response.usage.completion_tokens if provider_response else None
+                    ),
+                    total_tokens=provider_response.usage.total_tokens
+                    if provider_response
+                    else None,
+                    provider_latency_ms=(
+                        provider_response.latency_ms if provider_response else None
+                    ),
                     total_latency_ms=total_ms,
                     error_code=error_code,
                     error_message=error_message,
-                    metadata=request.metadata,
+                    metadata={
+                        **request.metadata,
+                        "execution_mode": request.execution_mode,
+                        "sensitivity": request.sensitivity,
+                        "allow_cloud": request.allow_cloud,
+                    },
                     prompt_content=prompt,
-                    response_content=response_content,
+                    response_content=provider_response.content if provider_response else None,
                 )
             )
-            logger.info(
-                "ai_request_complete",
-                extra={
-                    "request_id": request_id,
-                    "route": decision.selected_alias,
-                    "model": decision.selected_model,
-                    "provider": "ollama",
-                    "status": status,
-                    "latency": total_ms,
+
+    async def _cloud_direct(
+        self,
+        request: ChatRequest,
+        request_id: str,
+        started: float,
+        alias: str,
+        *,
+        trigger: str = "explicit_cloud_direct",
+        reason: str = "Explicit cloud execution",
+        prior_attempts: list[AttemptInfo] | None = None,
+    ) -> ChatResponse:
+        self._validate_cloud_policy(request)
+        scan = scan_and_redact(request.messages)
+        if request.sensitivity == "secret" or scan.blocked:
+            raise OrchestrationError(
+                "SENSITIVE_CONTENT_BLOCKED",
+                "Sensitive content is not eligible for cloud execution.",
+                {"findings": [finding.__dict__ for finding in scan.findings]},
+            )
+        if alias in self._budget_blocked_aliases:
+            raise OrchestrationError(
+                "CLOUD_BUDGET_EXCEEDED",
+                "Cloud budget ceiling was breached for this alias; "
+                "restart after correcting pricing ceilings.",
+                {"model_alias": alias, "budget_signal": "budget_estimate_breach"},
+            )
+        budget_plan = self._cloud_budget_plan(alias, scan.messages, request)
+        reservation_amount = budget_plan["reservation_usd"]
+        try:
+            reservation = self.budget.reserve(
+                request_id=request_id,
+                model_alias=alias,
+                reservation_usd=reservation_amount,
+                daily_limit_usd=self.settings.budgets.daily_usd,
+                per_request_usd=self.settings.budgets.per_request_usd,
+            )
+        except BudgetExceeded as exc:
+            raise OrchestrationError("CLOUD_BUDGET_EXCEEDED", str(exc)) from exc
+        attempt_id = str(uuid4())
+        if self.cloud_provider is None:
+            self.budget.settle(
+                reservation,
+                attempt_id=attempt_id,
+                actual_cost_usd=None,
+                success=False,
+            )
+            raise OrchestrationError(
+                "CLOUD_GATEWAY_UNAVAILABLE", "LiteLLM provider is not configured"
+            )
+        sequence = len(prior_attempts or []) + 1
+        try:
+            response = await self.cloud_provider.chat(
+                ProviderChatRequest(
+                    model=alias,
+                    messages=scan.messages,
+                    temperature=(
+                        request.temperature if "temperature" in request.model_fields_set else None
+                    ),
+                    max_tokens=budget_plan["max_output_tokens"],
+                )
+            )
+        except (CloudProviderError, ProviderMalformedResponse) as exc:
+            settlement = self.budget.settle(
+                reservation, attempt_id=attempt_id, actual_cost_usd=None, success=False
+            )
+            code = exc.code if isinstance(exc, CloudProviderError) else "CLOUD_PROVIDER_ERROR"
+            self._record_cloud_attempt(
+                request_id,
+                request.execution_mode,
+                trigger,
+                alias,
+                attempt_id,
+                sequence,
+                "error",
+                reservation_amount,
+                settlement.charged_usd,
+                budget_plan=budget_plan,
+                error_code=code,
+            )
+            raise OrchestrationError(code, str(exc)) from exc
+        settlement = self.budget.settle(
+            reservation,
+            attempt_id=attempt_id,
+            actual_cost_usd=response.actual_cost_usd,
+            success=True,
+        )
+        if settlement.estimate_breached:
+            self._budget_blocked_aliases.add(alias)
+        attempt = AttemptInfo(
+            sequence=sequence,
+            provider="litellm",
+            model_alias=alias,
+            status="success",
+            latency_ms=response.latency_ms,
+        )
+        self._record_cloud_attempt(
+            request_id,
+            request.execution_mode,
+            trigger,
+            alias,
+            attempt_id,
+            sequence,
+            "success",
+            reservation_amount,
+            settlement.charged_usd,
+            budget_plan=budget_plan,
+            response=response,
+            budget_signal="budget_estimate_breach" if settlement.estimate_breached else None,
+        )
+        attempts = [*(prior_attempts or []), attempt]
+        total_ms = int((time.perf_counter() - started) * 1000)
+        prompt = "\n".join(message.content for message in request.messages)
+        self._record_telemetry(
+            TelemetryRecord(
+                request_id=request_id,
+                created_at=datetime.now(UTC).isoformat(),
+                profile=self.settings.profile,
+                task_type=request.task_type,
+                selected_alias=alias,
+                provider="litellm",
+                model=response.model,
+                complexity_score=self.router._score(
+                    prompt, request.task_type, len(request.messages)
+                )[0],
+                route_reason=reason,
+                forced_model=request.force_model,
+                status="success",
+                prompt_chars=len(prompt),
+                message_count=len(request.messages),
+                prompt_tokens=response.usage.prompt_tokens,
+                completion_tokens=response.usage.completion_tokens,
+                total_tokens=response.usage.total_tokens,
+                provider_latency_ms=response.latency_ms,
+                total_latency_ms=total_ms,
+                metadata={
+                    **request.metadata,
+                    "execution_mode": request.execution_mode,
+                    "sensitivity": request.sensitivity,
+                    "allow_cloud": request.allow_cloud,
+                    "redacted": scan.redacted,
+                    "route_trigger": trigger,
+                    "findings": [finding.__dict__ for finding in scan.findings],
                 },
+                prompt_content="\n".join(message.content for message in scan.messages),
+                response_content=response.content,
+            )
+        )
+        return ChatResponse(
+            request_id=request_id,
+            model_alias=alias,
+            model=response.model,
+            provider="litellm",
+            content=response.content,
+            finish_reason=response.finish_reason,
+            usage=response.usage,
+            timing=Timing(total_ms=total_ms, provider_ms=response.latency_ms),
+            routing=RoutingInfo(
+                complexity_score=self.router._score(
+                    prompt, request.task_type, len(request.messages)
+                )[0],
+                reason=reason,
+                forced=request.force_model == alias,
+                trigger=trigger,
+            ),
+            cloud=CloudInfo(
+                used=True,
+                attempted=True,
+                redacted=scan.redacted,
+                sensitivity=request.sensitivity,
+                reserved_cost_usd=float(reservation_amount),
+                actual_cost_usd=float(response.actual_cost_usd)
+                if response.actual_cost_usd is not None
+                else None,
+                charged_cost_usd=float(settlement.charged_usd),
+                budget_mode=budget_plan["mode"],
+                reservation_basis=budget_plan["reservation_basis"],
+                provider_request_id=response.provider_request_id,
+            ),
+            attempts=attempts,
+        )
+
+    async def _local_then_cloud_review(
+        self,
+        request: ChatRequest,
+        request_id: str,
+        started: float,
+    ) -> ChatResponse:
+        local = await self._run_local(request, request_id, sequence=1)
+        review_messages = [
+            *request.messages,
+            ChatMessage(
+                role="assistant",
+                content=f"Local draft for review:\n{local.content}",
+            ),
+        ]
+        review_request = request.model_copy(
+            update={"messages": review_messages, "force_model": self.settings.cloud.expert_alias}
+        )
+        try:
+            return await self._cloud_direct(
+                review_request,
+                request_id,
+                started,
+                self.settings.cloud.expert_alias,
+                trigger="review_workflow",
+                reason="Explicit local-then-cloud review",
+                prior_attempts=local.attempts,
+            )
+        except OrchestrationError as exc:
+            if request.fallback_to_local:
+                local.cloud = CloudInfo(
+                    used=False,
+                    attempted=True,
+                    sensitivity=request.sensitivity,
+                    fallback_to_local=True,
+                    error_code=exc.code,
+                )
+                local.attempts.append(
+                    AttemptInfo(
+                        sequence=2,
+                        provider="litellm",
+                        model_alias=self.settings.cloud.expert_alias,
+                        status="error",
+                        error_code=exc.code,
+                    )
+                )
+                return local
+            raise
+
+    def _validate_cloud_policy(self, request: ChatRequest) -> None:
+        if self.settings.profile != "hybrid" or not self.settings.cloud.enabled:
+            raise OrchestrationError(
+                "CLOUD_DISABLED", "Cloud execution is disabled by profile policy."
+            )
+        if not request.allow_cloud:
+            raise OrchestrationError(
+                "CLOUD_NOT_ALLOWED", "Cloud execution requires allow_cloud=true."
+            )
+        if request.sensitivity == "secret":
+            raise OrchestrationError(
+                "SENSITIVE_CONTENT_BLOCKED",
+                "Secret sensitivity is never eligible for cloud execution.",
+            )
+        if request.sensitivity not in self.settings.cloud.allowed_sensitivities:
+            raise OrchestrationError(
+                "CLOUD_POLICY_VIOLATION",
+                "Request sensitivity is not allowed for cloud execution.",
             )
 
-    async def _ensure_model_available(self, model_name: str) -> None:
-        health = await self.provider.health()
-        if not health.reachable:
-            raise ProviderUnavailable(health.error or "Ollama is not reachable")
-        available = {model.name for model in health.models}
-        if model_name not in available:
+    def _selected_cloud_alias(self, request: ChatRequest) -> str:
+        if request.force_model in self.settings.cloud_model_aliases:
+            return request.force_model
+        return (
+            self.settings.cloud.expert_alias
+            if request.execution_mode == "local_then_cloud_review"
+            else self.settings.cloud.fast_alias
+        )
+
+    def _should_auto_escalate(
+        self,
+        request: ChatRequest,
+        local_response: ChatResponse,
+    ) -> tuple[bool, str | None, str | None]:
+        if request.execution_mode != "local_first":
+            return False, None, None
+        if self.settings.cloud.escalation_mode != "auto" or not request.allow_cloud:
+            return False, None, None
+        if local_response.routing.complexity_score >= self.settings.cloud.auto_complexity_threshold:
+            return True, "complexity_threshold", "Deterministic complexity threshold met"
+        if local_response.finish_reason == "length":
+            return True, "local_truncated", "Local response was truncated"
+        return False, None, None
+
+    def _cloud_budget_plan(
+        self,
+        alias: str,
+        messages: list[ChatMessage],
+        request: ChatRequest,
+    ) -> dict:
+        if self.settings.budgets.mode == "admission":
+            reservation = self.settings.budgets.reservation_usd[alias]
+            return {
+                "reservation_usd": reservation,
+                "input_token_upper_bound": None,
+                "max_output_tokens": request.max_tokens,
+                "mode": "admission",
+                "reservation_basis": "fixed_alias_reservation",
+            }
+        ceiling = self.settings.cloud.pricing_ceiling.get(alias)
+        if ceiling is None:
             raise OrchestrationError(
-                "MODEL_UNAVAILABLE",
-                "The selected local model is not installed.",
-                {"model": model_name},
+                "CLOUD_BUDGET_EXCEEDED",
+                "Cloud pricing ceiling is not configured for the selected alias.",
+                {"model_alias": alias, "budget_mode": "hard"},
             )
+        if (
+            ceiling.input_usd_per_million_tokens is None
+            or ceiling.output_usd_per_million_tokens is None
+        ):
+            raise OrchestrationError(
+                "CLOUD_BUDGET_EXCEEDED",
+                "Hybrid hard-budget mode requires configured cloud pricing ceilings.",
+                {"model_alias": alias, "budget_mode": "hard"},
+            )
+        requested_max_tokens = request.max_tokens
+        explicit_max_tokens = "max_tokens" in request.model_fields_set
+        if (
+            explicit_max_tokens
+            and requested_max_tokens is not None
+            and requested_max_tokens > ceiling.max_output_tokens
+        ):
+            raise OrchestrationError(
+                "CLOUD_BUDGET_EXCEEDED",
+                "Requested max_tokens exceeds the configured cloud alias output ceiling.",
+                {
+                    "model_alias": alias,
+                    "max_output_tokens": ceiling.max_output_tokens,
+                    "budget_mode": "hard",
+                },
+            )
+        effective_max_tokens = (
+            requested_max_tokens
+            if explicit_max_tokens and requested_max_tokens is not None
+            else ceiling.max_output_tokens
+        )
+        payload = json.dumps(
+            [message.model_dump() for message in messages],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        input_token_upper_bound = len(payload.encode("utf-8"))
+        input_upper = (
+            Decimal(input_token_upper_bound)
+            * ceiling.input_usd_per_million_tokens
+            / Decimal("1000000")
+        )
+        output_upper = (
+            Decimal(effective_max_tokens)
+            * ceiling.output_usd_per_million_tokens
+            / Decimal("1000000")
+        )
+        reservation = (input_upper + output_upper) * ceiling.safety_multiplier
+        return {
+            "reservation_usd": reservation.quantize(Decimal("0.000001")),
+            "input_token_upper_bound": input_token_upper_bound,
+            "max_output_tokens": effective_max_tokens,
+            "mode": "hard",
+            "reservation_basis": "configured_cost_ceiling",
+        }
 
     def _validate_limits(self, request: ChatRequest, prompt: str) -> None:
         if len(request.messages) > self.settings.limits.max_messages:
@@ -238,6 +754,78 @@ class OrchestrationService:
                 raise OrchestrationError("INVALID_REQUEST", "A message exceeds the size limit")
         if request.max_tokens and request.max_tokens > self.settings.limits.max_tokens_limit:
             raise OrchestrationError("INVALID_REQUEST", "max_tokens exceeds the configured limit")
+
+    def _record_attempt(
+        self,
+        request_id: str,
+        execution_mode: str,
+        decision: RouteDecision,
+        attempt: AttemptInfo,
+        response,
+    ) -> None:
+        self.telemetry.record_attempt(
+            {
+                "attempt_id": str(uuid4()),
+                "request_id": request_id,
+                "sequence": attempt.sequence,
+                "created_at": datetime.now(UTC).isoformat(),
+                "execution_mode": execution_mode,
+                "route_trigger": "local_route",
+                "provider": attempt.provider,
+                "model_alias": attempt.model_alias,
+                "provider_model": decision.selected_model,
+                "is_cloud": False,
+                "status": attempt.status,
+                "prompt_tokens": response.usage.prompt_tokens,
+                "completion_tokens": response.usage.completion_tokens,
+                "total_tokens": response.usage.total_tokens,
+                "latency_ms": attempt.latency_ms,
+            }
+        )
+
+    def _record_cloud_attempt(
+        self,
+        request_id: str,
+        execution_mode: str,
+        trigger: str,
+        alias: str,
+        attempt_id: str,
+        sequence: int,
+        status: str,
+        reserved_cost_usd: Decimal,
+        charged_cost_usd: Decimal,
+        *,
+        budget_plan: dict | None = None,
+        response=None,
+        error_code: str | None = None,
+        budget_signal: str | None = None,
+    ) -> None:
+        self.telemetry.record_attempt(
+            {
+                "attempt_id": attempt_id,
+                "request_id": request_id,
+                "sequence": sequence,
+                "created_at": datetime.now(UTC).isoformat(),
+                "execution_mode": execution_mode,
+                "route_trigger": trigger,
+                "provider": "litellm",
+                "model_alias": alias,
+                "provider_model": response.model if response else None,
+                "is_cloud": True,
+                "status": status,
+                "prompt_tokens": response.usage.prompt_tokens if response else None,
+                "completion_tokens": response.usage.completion_tokens if response else None,
+                "total_tokens": response.usage.total_tokens if response else None,
+                "actual_cost_usd": response.actual_cost_usd if response else None,
+                "reserved_cost_usd": reserved_cost_usd,
+                "budget_mode": budget_plan.get("mode") if budget_plan else None,
+                "reservation_basis": budget_plan.get("reservation_basis") if budget_plan else None,
+                "budget_signal": budget_signal,
+                "provider_request_id": response.provider_request_id if response else None,
+                "latency_ms": response.latency_ms if response else None,
+                "error_code": error_code,
+            }
+        )
 
     def _record_telemetry(self, telemetry: TelemetryRecord) -> None:
         try:

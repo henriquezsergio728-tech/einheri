@@ -16,6 +16,7 @@ from valhalla_ai.api.errors import (
 from valhalla_ai.api.routes_chat import get_service_dependency
 from valhalla_ai.api.routes_chat import router as chat_router
 from valhalla_ai.api.routes_health import (
+    get_cloud_provider_dependency,
     get_provider_dependency,
     get_settings_dependency,
 )
@@ -25,6 +26,7 @@ from valhalla_ai.api.routes_health import (
 from valhalla_ai.config import SERVICE_NAME, get_settings
 from valhalla_ai.logging import configure_logging
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
+from valhalla_ai.providers.litellm import LiteLLMProvider
 from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.storage.repository import TelemetryRepository
 
@@ -35,27 +37,38 @@ def create_app() -> FastAPI:
         settings = get_settings()
         configure_logging(settings.log_level)
         provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
+        cloud_provider = None
+        if settings.profile == "hybrid" and settings.cloud.enabled:
+            cloud_provider = LiteLLMProvider(
+                str(settings.cloud.gateway_url),
+                settings.cloud.gateway_key or "",
+                settings.cloud.gateway_timeout_seconds,
+            )
         telemetry = TelemetryRepository(
             settings.storage.database_path, settings.storage.log_content
         )
-        service = OrchestrationService(settings, provider, telemetry)
+        service = OrchestrationService(settings, provider, telemetry, cloud_provider)
         app.state.settings = settings
         app.state.provider = provider
+        app.state.cloud_provider = cloud_provider
         app.state.service = service
         yield
         await provider.close()
+        if cloud_provider is not None:
+            await cloud_provider.close()
 
     api = FastAPI(title="Valhalla AI Mesh", version="0.1.0", lifespan=lifespan)
     _install_routes(api)
     return api
 
 
-def create_test_app(settings, provider) -> FastAPI:
+def create_test_app(settings, provider, cloud_provider=None) -> FastAPI:
     api = FastAPI(title="Valhalla AI Mesh", version="0.1.0")
     telemetry = TelemetryRepository(settings.storage.database_path, settings.storage.log_content)
     api.state.settings = settings
     api.state.provider = provider
-    api.state.service = OrchestrationService(settings, provider, telemetry)
+    api.state.cloud_provider = cloud_provider
+    api.state.service = OrchestrationService(settings, provider, telemetry, cloud_provider)
     _install_routes(api)
     return api
 
@@ -85,11 +98,15 @@ def _install_routes(api: FastAPI) -> None:
     async def _provider(request: Request):
         return request.app.state.provider
 
+    async def _cloud_provider(request: Request):
+        return request.app.state.cloud_provider
+
     async def _service(request: Request):
         return request.app.state.service
 
     api.dependency_overrides[get_settings_dependency] = _settings
     api.dependency_overrides[get_provider_dependency] = _provider
+    api.dependency_overrides[get_cloud_provider_dependency] = _cloud_provider
     api.dependency_overrides[get_service_dependency] = _service
     api.add_exception_handler(OrchestrationError, orchestration_exception_handler)
     api.add_exception_handler(RequestValidationError, validation_exception_handler)

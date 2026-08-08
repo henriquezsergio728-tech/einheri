@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Protocol
 
 from pydantic import BaseModel
@@ -35,7 +36,36 @@ class ProviderChatResponse(BaseModel):
     finish_reason: str | None = None
     usage: Usage
     latency_ms: int
+    provider_request_id: str | None = None
+    actual_cost_usd: Decimal | None = None
     raw: dict[str, Any] | None = None
+
+
+class CloudProviderError(RuntimeError):
+    code = "CLOUD_PROVIDER_ERROR"
+
+    def __init__(self, message: str = "Cloud provider request failed") -> None:
+        super().__init__(message)
+
+
+class CloudGatewayUnavailable(CloudProviderError):
+    code = "CLOUD_GATEWAY_UNAVAILABLE"
+
+
+class CloudAuthFailed(CloudProviderError):
+    code = "CLOUD_AUTH_FAILED"
+
+
+class CloudRateLimited(CloudProviderError):
+    code = "CLOUD_RATE_LIMITED"
+
+
+class CloudTimeout(CloudProviderError):
+    code = "CLOUD_TIMEOUT"
+
+
+class CloudModelUnavailable(CloudProviderError):
+    code = "CLOUD_MODEL_UNAVAILABLE"
 
 
 class ProviderUnavailable(RuntimeError):

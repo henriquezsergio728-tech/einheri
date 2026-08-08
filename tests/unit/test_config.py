@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 from pydantic import ValidationError
 
@@ -17,11 +19,20 @@ def test_environment_overrides(tmp_path):
             "VALHALLA_AI_GENERAL_MODEL": "qwen3:8b-test",
             "VALHALLA_AI_DATABASE_PATH": str(tmp_path / "custom.db"),
             "VALHALLA_AI_REQUEST_TIMEOUT": "12",
+            "VALHALLA_AI_CLOUD_FAST_INPUT_USD_PER_1M_CEILING": "1.50",
+            "VALHALLA_AI_CLOUD_FAST_OUTPUT_USD_PER_1M_CEILING": "3.25",
+            "VALHALLA_AI_CLOUD_FAST_MAX_OUTPUT_TOKENS": "256",
+            "VALHALLA_AI_CLOUD_COST_SAFETY_MULTIPLIER": "1.10",
         },
     )
     assert settings.models.lightweight == "qwen3:4b-test"
     assert settings.ollama.timeout_seconds == 12
     assert settings.storage.database_path == tmp_path / "custom.db"
+    ceiling = settings.cloud.pricing_ceiling["cloud-fast"]
+    assert ceiling.input_usd_per_million_tokens == Decimal("1.50")
+    assert ceiling.output_usd_per_million_tokens == Decimal("3.25")
+    assert ceiling.max_output_tokens == 256
+    assert ceiling.safety_multiplier == Decimal("1.10")
 
 
 def test_default_lightweight_model_is_instruct():
@@ -37,6 +48,41 @@ def test_offline_policy_rejects_remote_ollama_url():
         settings.enforce_offline_policy()
 
 
-def test_phase_one_rejects_non_offline_profile():
+def test_rejects_unknown_profile():
     with pytest.raises(ValidationError):
-        Settings(profile="cloud")
+        Settings(profile="unknown")
+
+
+def test_hybrid_profile_loading(tmp_path):
+    settings = Settings(
+        profile="hybrid",
+        cloud={
+            "enabled": True,
+            "gateway_url": "http://127.0.0.1:4000",
+            "gateway_key": "internal",
+            "pricing_ceiling": {
+                "cloud-fast": {
+                    "input_usd_per_million_tokens": "1",
+                    "output_usd_per_million_tokens": "1",
+                },
+                "cloud-expert": {
+                    "input_usd_per_million_tokens": "1",
+                    "output_usd_per_million_tokens": "1",
+                },
+            },
+        },
+        storage={"database_path": tmp_path / "ai.db"},
+    )
+    assert settings.cloud.enabled is True
+    assert settings.model_aliases["cloud-fast"] == "cloud-fast"
+    assert settings.budgets.mode == "hard"
+
+
+def test_hybrid_requires_gateway_configuration():
+    with pytest.raises(ValidationError):
+        Settings(profile="hybrid", cloud={"enabled": True})
+
+
+def test_offline_profile_does_not_require_cloud_credentials():
+    settings = Settings(profile="offline")
+    assert settings.cloud.enabled is False

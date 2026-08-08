@@ -21,6 +21,10 @@ async def get_provider_dependency() -> ChatProvider:  # replaced by app dependen
     raise RuntimeError("provider dependency was not configured")
 
 
+async def get_cloud_provider_dependency() -> ChatProvider | None:
+    raise RuntimeError("cloud provider dependency was not configured")
+
+
 @router.get("/health", response_model=HealthResponse)
 async def health(
     settings: Annotated[Settings, Depends(get_settings_dependency)],
@@ -33,6 +37,7 @@ async def ready(
     response: Response,
     settings: Annotated[Settings, Depends(get_settings_dependency)],
     provider: Annotated[ChatProvider, Depends(get_provider_dependency)],
+    cloud_provider: Annotated[ChatProvider | None, Depends(get_cloud_provider_dependency)],
 ) -> ReadyResponse:
     db_writable = check_writable(settings.storage.database_path)
     provider_health = await provider.health()
@@ -41,12 +46,21 @@ async def ready(
         settings.models.lightweight: settings.models.lightweight in available,
         settings.models.general: settings.models.general in available,
     }
-    is_ready = db_writable and provider_health.reachable and all(model_map.values())
-    if not is_ready:
+    local_ready = db_writable and provider_health.reachable and all(model_map.values())
+    cloud_ready = None
+    if settings.profile == "hybrid" and settings.cloud.enabled:
+        cloud_health = await cloud_provider.health() if cloud_provider is not None else None
+        cloud_ready = bool(cloud_health and cloud_health.reachable)
+    if not local_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    ready_status = "ready" if local_ready else "not_ready"
+    if local_ready and settings.profile == "hybrid" and settings.cloud.enabled and not cloud_ready:
+        ready_status = "degraded"
     return ReadyResponse(
-        status="ready" if is_ready else "not_ready",
+        status=ready_status,
+        profile=settings.profile,
         ollama={"reachable": provider_health.reachable, "models": model_map},
+        cloud={"enabled": settings.cloud.enabled, "gateway_reachable": cloud_ready},
         database={"writable": db_writable},
     )
 

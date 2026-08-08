@@ -15,11 +15,24 @@ ErrorCode = Literal[
     "REASONING_OUTPUT_LEAK",
     "DATABASE_ERROR",
     "OFFLINE_POLICY_VIOLATION",
+    "CLOUD_DISABLED",
+    "CLOUD_NOT_ALLOWED",
+    "CLOUD_POLICY_VIOLATION",
+    "SENSITIVE_CONTENT_BLOCKED",
+    "CLOUD_BUDGET_EXCEEDED",
+    "CLOUD_GATEWAY_UNAVAILABLE",
+    "CLOUD_AUTH_FAILED",
+    "CLOUD_RATE_LIMITED",
+    "CLOUD_TIMEOUT",
+    "CLOUD_PROVIDER_ERROR",
+    "CLOUD_MODEL_UNAVAILABLE",
     "INTERNAL_ERROR",
 ]
 
 MessageRole = Literal["system", "user", "assistant"]
-ModelAlias = Literal["local-fast", "local-general"]
+ModelAlias = Literal["local-fast", "local-general", "cloud-fast", "cloud-expert"]
+ExecutionMode = Literal["local_only", "local_first", "cloud_direct", "local_then_cloud_review"]
+Sensitivity = Literal["public", "private", "secret"]
 
 
 class ErrorBody(BaseModel):
@@ -49,6 +62,9 @@ class RouteRequest(BaseModel):
     prompt: str = Field(min_length=1)
     task_type: str | None = Field(default=None, max_length=64)
     force_model: str | None = None
+    execution_mode: ExecutionMode = "local_only"
+    allow_cloud: bool = False
+    sensitivity: Sensitivity = "private"
 
     @field_validator("prompt")
     @classmethod
@@ -64,12 +80,18 @@ class RouteResponse(BaseModel):
     reason: str
     complexity_score: int
     forced: bool
+    execution_mode: ExecutionMode = "local_only"
+    cloud: dict[str, Any] = Field(default_factory=dict)
 
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1)
     task_type: str | None = Field(default=None, max_length=64)
     force_model: str | None = None
+    execution_mode: ExecutionMode = "local_only"
+    allow_cloud: bool = False
+    sensitivity: Sensitivity = "private"
+    fallback_to_local: bool = False
     temperature: float = Field(default=0.2, ge=0, le=2)
     max_tokens: int | None = Field(default=1000, ge=1)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -96,24 +118,51 @@ class RoutingInfo(BaseModel):
     complexity_score: int
     reason: str
     forced: bool
+    trigger: str | None = None
+
+
+class CloudInfo(BaseModel):
+    used: bool = False
+    attempted: bool = False
+    redacted: bool = False
+    sensitivity: Sensitivity = "private"
+    reserved_cost_usd: float | None = None
+    actual_cost_usd: float | None = None
+    charged_cost_usd: float | None = None
+    budget_mode: str | None = None
+    reservation_basis: str | None = None
+    provider_request_id: str | None = None
+    fallback_to_local: bool = False
+    error_code: str | None = None
+
+
+class AttemptInfo(BaseModel):
+    sequence: int
+    provider: str
+    model_alias: str
+    status: str
+    latency_ms: int | None = None
+    error_code: str | None = None
 
 
 class ChatResponse(BaseModel):
     request_id: str
     model_alias: ModelAlias
     model: str
-    provider: Literal["ollama"]
+    provider: Literal["ollama", "litellm"]
     content: str
     finish_reason: str | None = None
     usage: Usage
     timing: Timing
     routing: RoutingInfo
+    cloud: CloudInfo = Field(default_factory=CloudInfo)
+    attempts: list[AttemptInfo] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):
     status: Literal["ok"]
     service: Literal["valhalla-ai"]
-    profile: Literal["offline"]
+    profile: Literal["offline", "hybrid"]
 
 
 class OllamaReady(BaseModel):
@@ -125,19 +174,50 @@ class DatabaseReady(BaseModel):
     writable: bool
 
 
+class CloudReady(BaseModel):
+    enabled: bool
+    gateway_reachable: bool | None = None
+
+
 class ReadyResponse(BaseModel):
-    status: Literal["ready", "not_ready"]
+    status: Literal["ready", "degraded", "not_ready"]
+    profile: Literal["offline", "hybrid"]
     ollama: OllamaReady
+    cloud: CloudReady
     database: DatabaseReady
 
 
 class ModelInfo(BaseModel):
     alias: ModelAlias
-    provider: Literal["ollama"]
+    provider: Literal["ollama", "litellm"]
     model: str
     available: bool
+    enabled: bool = True
+    gateway: str | None = None
+    physical_model: str | None = None
 
 
 class ModelsResponse(BaseModel):
-    profile: Literal["offline"]
+    profile: Literal["offline", "hybrid"]
     models: list[ModelInfo]
+
+
+class CloudPreviewRequest(ChatRequest):
+    pass
+
+
+class FindingInfo(BaseModel):
+    type: str
+    severity: Literal["critical", "credential"]
+    count: int
+
+
+class CloudPreviewResponse(BaseModel):
+    eligible: bool
+    selected_alias: ModelAlias | None = None
+    sensitivity: Sensitivity
+    redacted: bool = False
+    findings: list[FindingInfo] = Field(default_factory=list)
+    messages: list[ChatMessage] = Field(default_factory=list)
+    budget: dict[str, Any] = Field(default_factory=dict)
+    reason: str | None = None

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from valhalla_ai.api.schemas import Usage
 from valhalla_ai.providers.base import (
+    CloudProviderError,
     ProviderChatRequest,
     ProviderChatResponse,
     ProviderEmptyResponse,
@@ -70,3 +73,33 @@ class FakeProvider:
 
     async def close(self) -> None:
         return None
+
+
+class FakeCloudProvider(FakeProvider):
+    def __init__(
+        self,
+        *,
+        reachable: bool = True,
+        models: list[str] | None = None,
+        actual_cost_usd: Decimal | float | None = None,
+        fail: bool = False,
+    ) -> None:
+        super().__init__(reachable=reachable, models=models or ["cloud-fast", "cloud-expert"])
+        self.actual_cost_usd = (
+            Decimal(str(actual_cost_usd)) if actual_cost_usd is not None else None
+        )
+        self.fail = fail
+        self.requests: list[ProviderChatRequest] = []
+
+    async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse:
+        self.requests.append(request)
+        if self.fail:
+            raise CloudProviderError("synthetic cloud failure")
+        response = await super().chat(request)
+        return response.model_copy(
+            update={
+                "content": f"cloud answer from {request.model}",
+                "provider_request_id": "cloud-req-1",
+                "actual_cost_usd": self.actual_cost_usd,
+            }
+        )

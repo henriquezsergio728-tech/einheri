@@ -49,11 +49,11 @@ class DeterministicRouter:
         message_count: int = 1,
     ) -> RouteDecision:
         if force_model is not None:
-            if force_model not in self.settings.model_aliases:
+            if force_model not in self.settings.local_model_aliases:
                 raise UnknownModelAlias(f"Unknown local model alias: {force_model}")
             return RouteDecision(
                 selected_alias=force_model,
-                selected_model=self.settings.model_aliases[force_model],
+                selected_model=self.settings.local_model_aliases[force_model],
                 reason=f"Explicit local model override selected {force_model}",
                 complexity_score=self._score(prompt, task_type, message_count)[0],
                 forced=True,
@@ -65,7 +65,7 @@ class DeterministicRouter:
         )
         return RouteDecision(
             selected_alias=alias,
-            selected_model=self.settings.model_aliases[alias],
+            selected_model=self.settings.local_model_aliases[alias],
             reason="; ".join(reasons) if reasons else "Default lightweight local routing",
             complexity_score=score,
             forced=False,

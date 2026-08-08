@@ -1,6 +1,6 @@
-# Valhalla AI Mesh Phase 1
+# Valhalla AI Mesh
 
-Valhalla AI Mesh Phase 1 is a local-first AI orchestration service. It exposes a FastAPI HTTP API and a `val-ai` CLI, routes requests between two local Ollama models, and records sanitized request telemetry in SQLite.
+Valhalla AI Mesh is a local-first AI orchestration service. Phase 1 routes requests between two local Ollama models. Phase 2 adds an optional governed hybrid profile that can call paid cloud models through a local LiteLLM gateway.
 
 The orchestrator, routing policy, logging, telemetry, and interfaces are the product. Ollama models are replaceable local providers.
 
@@ -30,7 +30,58 @@ Ollama on localhost
 
 Implemented: local Ollama chat, deterministic routing, structured-output helper, FastAPI, CLI, SQLite telemetry, readiness checks, scripts, and offline mocked tests.
 
-Deferred: paid providers, LiteLLM, cloud fallback, web search, RAG, vector databases, repository indexing, long-term memory, MCP, tool execution, shell/filesystem access, autonomous agents, Open WebUI, authentication, and multi-tenancy.
+Deferred: web search, RAG, vector databases, repository indexing, long-term memory, MCP, tool execution, shell/filesystem access, autonomous agents, Open WebUI, authentication, and multi-tenancy.
+
+## Phase 2 Hybrid Gateway
+
+Hybrid mode keeps Ollama direct and uses LiteLLM only as a cloud gateway:
+
+```text
+CLI / HTTP client
+        |
+        v
+Valhalla AI Orchestrator
+        |
+        +-- deterministic routing
+        +-- sensitivity policy
+        +-- secret scanner and redactor
+        +-- SQLite budget reservation and settlement
+        |
+        +-------------------------------+
+        |                               |
+        v                               v
+Direct Ollama Provider            LiteLLM Provider
+local-fast/local-general          cloud-fast/cloud-expert
+        |                               |
+        v                               v
+Local Ollama                     LiteLLM Proxy -> OpenAI API
+```
+
+Ollama bypasses LiteLLM so local inference has no cloud dependency. If LiteLLM is stopped, offline and local-only API/CLI requests still work. In hybrid readiness, local readiness returns HTTP 200 even when cloud is degraded.
+
+Profiles:
+
+- `offline`: cloud disabled, no LiteLLM connection attempted, cloud request fields rejected.
+- `hybrid`: cloud aliases are configured, LiteLLM readiness is reported separately, cloud calls require request-level authorization.
+
+Cloud execution modes:
+
+- `local_only`: default; never calls LiteLLM.
+- `local_first`: runs local route first; auto escalation only occurs in `cloud.escalation_mode=auto` and only with `allow_cloud=true`.
+- `cloud_direct`: requires `allow_cloud=true`, allowed sensitivity, and budget reservation.
+- `local_then_cloud_review`: runs one local draft, sends the redacted original request plus draft to `cloud-expert`, and performs exactly one cloud call.
+
+Sensitivity:
+
+- `public`: may use cloud when `allow_cloud=true`.
+- `private`: may use cloud when `allow_cloud=true`; deterministic scanner redacts credentials first.
+- `secret`: never sent to cloud.
+
+The scanner detects high-confidence secrets including PEM private keys, recovery phrases, bearer tokens, JWT-like tokens, common API keys, GitHub tokens, secret-like environment assignments, authorization headers, and password-bearing database URLs. Critical findings block cloud. Credential findings are replaced with typed placeholders such as `[REDACTED_API_KEY_1]`. Broad PII detection is intentionally out of scope; ordinary emails, UUIDs, hashes, wallet addresses, and code literals are not treated as secrets by themselves.
+
+Budgets use SQLite UTC-day accounting. Defaults are a `$2.00` daily limit, `$0.25` per request, `$0.05` reservation for `cloud-fast`, and `$0.25` reservation for `cloud-expert`. If LiteLLM returns a reliable actual cost, the reservation is settled to actual cost and the remainder is released. If cost is unknown after a successful cloud call, Valhalla conservatively charges the reservation. It never invents provider prices.
+
+ChatGPT subscriptions do not configure this service. Real cloud calls require a provider API key, provider billing, physical model names, and an internal LiteLLM master key. Paid validation can incur charges and must be explicitly enabled with `VALHALLA_AI_RUN_PAID_TESTS=1`.
 
 ## Fedora Prerequisites
 
@@ -126,6 +177,36 @@ docker compose --profile ai up ai
 
 When running in a container, `127.0.0.1` inside the container is not the host. Configure `VALHALLA_AI_OLLAMA_URL`, for example `http://host.docker.internal:11434` if your container runtime supports it.
 
+## Hybrid Setup
+
+Native LiteLLM gateway:
+
+```bash
+cd services/ai
+export OPENAI_API_KEY=
+export VALHALLA_AI_OPENAI_FAST_MODEL=
+export VALHALLA_AI_OPENAI_EXPERT_MODEL=
+export LITELLM_MASTER_KEY=
+gateway/run-gateway.sh
+```
+
+The gateway binds to `127.0.0.1:4000` by default and uses `gateway/litellm.config.yaml.template`. The checked-in config uses LiteLLM `model_list` aliases and `os.environ/NAME` references for physical OpenAI model IDs and credentials. The orchestrator should receive only:
+
+```bash
+export VALHALLA_AI_PROFILE=hybrid
+export VALHALLA_AI_CLOUD_ENABLED=true
+export VALHALLA_AI_LITELLM_URL=http://127.0.0.1:4000
+export VALHALLA_AI_LITELLM_KEY="$LITELLM_MASTER_KEY"
+```
+
+Optional Compose gateway:
+
+```bash
+docker compose --profile ai-hybrid up ai-litellm
+```
+
+This profile is separate from `ai`; normal local AI startup does not pull or start LiteLLM.
+
 ## CLI Usage
 
 From `services/ai`:
@@ -136,6 +217,11 @@ uv run val-ai models
 uv run val-ai route "Review this event sourcing architecture"
 uv run val-ai ask "Explain CAP theorem" --task-type explanation
 uv run val-ai ask "Explain CAP theorem" --json
+uv run val-ai ask "Cloud hello" --mode cloud_direct --allow-cloud --model cloud-fast
+uv run val-ai ask "Review this answer" --mode local_then_cloud_review --allow-cloud
+uv run val-ai cloud-preview "API_KEY=secret-value" --mode cloud_direct --allow-cloud --model cloud-fast
+uv run val-ai budget
+uv run val-ai usage --days 7
 uv run val-ai history --limit 20
 uv run val-ai doctor
 ```
@@ -174,7 +260,49 @@ VALHALLA_AI_GENERAL_MODEL
 VALHALLA_AI_DATABASE_PATH
 VALHALLA_AI_REQUEST_TIMEOUT
 VALHALLA_AI_LOG_LEVEL
+VALHALLA_AI_CLOUD_ENABLED
+VALHALLA_AI_CLOUD_ESCALATION_MODE
+VALHALLA_AI_LITELLM_URL
+VALHALLA_AI_LITELLM_KEY
+VALHALLA_AI_CLOUD_FAST_ALIAS
+VALHALLA_AI_CLOUD_EXPERT_ALIAS
+VALHALLA_AI_CLOUD_BUDGET_MODE
+VALHALLA_AI_CLOUD_DAILY_BUDGET_USD
+VALHALLA_AI_CLOUD_PER_REQUEST_BUDGET_USD
+VALHALLA_AI_CLOUD_FAST_INPUT_USD_PER_1M_CEILING
+VALHALLA_AI_CLOUD_FAST_OUTPUT_USD_PER_1M_CEILING
+VALHALLA_AI_CLOUD_FAST_MAX_OUTPUT_TOKENS
+VALHALLA_AI_CLOUD_EXPERT_INPUT_USD_PER_1M_CEILING
+VALHALLA_AI_CLOUD_EXPERT_OUTPUT_USD_PER_1M_CEILING
+VALHALLA_AI_CLOUD_EXPERT_MAX_OUTPUT_TOKENS
+VALHALLA_AI_CLOUD_COST_SAFETY_MULTIPLIER
+VALHALLA_AI_CLOUD_AUTO_THRESHOLD
+VALHALLA_AI_CLOUD_TIMEOUT
+VALHALLA_AI_CLOUD_CONTENT_LOGGING
 ```
+
+## Cloud Budgets
+
+Hybrid production defaults to `budget mode: hard` with `reservation basis:
+configured_cost_ceiling`. Valhalla does not hard-code provider prices. Operators configure
+per-alias input/output USD ceilings per million tokens, a safety multiplier, and an alias
+maximum output token ceiling.
+
+Before a cloud call, Valhalla reserves a conservative upper bound using the UTF-8 byte
+length of the redacted cloud messages as the input token upper bound plus the effective
+output token ceiling. Calls are rejected before provider execution when ceilings are
+missing, invalid, above the per-request limit, above the remaining daily limit, or when a
+caller requests more output tokens than the alias allows.
+
+If LiteLLM returns a reliable actual cost, Valhalla records it and releases unused
+reservation. If the actual cost exceeds the configured-ceiling reservation, Valhalla records
+`budget_estimate_breach` and blocks further cloud calls for that alias until configuration is
+corrected or the process is restarted. If LiteLLM does not supply a reliable actual cost,
+the reservation is charged conservatively.
+
+The compatibility mode `admission` can use fixed alias reservations for call admission, but
+that is not a provider-charge guarantee and should not be described as a hard spending
+ceiling.
 
 ## API Examples
 
@@ -214,6 +342,24 @@ curl --fail --silent --show-error \
   http://127.0.0.1:8090/v1/chat
 ```
 
+Cloud preview:
+
+```bash
+curl --fail --silent --show-error \
+  -H 'content-type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Review this: API_KEY=secret-value"}],"execution_mode":"cloud_direct","allow_cloud":true,"sensitivity":"private","force_model":"cloud-fast"}' \
+  http://127.0.0.1:8090/v1/cloud/preview
+```
+
+Cloud direct:
+
+```bash
+curl --fail --silent --show-error \
+  -H 'content-type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Reply with one short sentence."}],"execution_mode":"cloud_direct","allow_cloud":true,"sensitivity":"public","force_model":"cloud-fast","max_tokens":32}' \
+  http://127.0.0.1:8090/v1/chat
+```
+
 Errors use an explicit envelope:
 
 ```json
@@ -241,6 +387,32 @@ provider returns `OUTPUT_TRUNCATED` rather than treating partial text as a succe
 answer. Other empty assistant responses return `EMPTY_MODEL_RESPONSE`. Responses that
 expose high-confidence internal planning traces in visible content return
 `REASONING_OUTPUT_LEAK` rather than being returned as successful assistant output.
+
+## Hybrid Troubleshooting
+
+- Gateway unavailable: `/ready` shows `status: degraded` in hybrid mode. Local-only requests still work. Check `gateway/check-gateway.sh`.
+- Invalid API key: cloud calls return `CLOUD_AUTH_FAILED`; rotate the provider key or LiteLLM master key without printing either value.
+- Rate limit: cloud calls return `CLOUD_RATE_LIMITED`; Valhalla does not silently switch aliases.
+- Budget exceeded: cloud calls return `CLOUD_BUDGET_EXCEEDED`; inspect `uv run val-ai budget` and the configured pricing ceilings.
+- Model unavailable: check `VALHALLA_AI_OPENAI_FAST_MODEL`, `VALHALLA_AI_OPENAI_EXPERT_MODEL`, and LiteLLM `/v1/models`.
+- Redaction blocked content: critical secrets such as private keys and password-bearing database URLs return `SENSITIVE_CONTENT_BLOCKED`.
+- Unknown cost: successful cloud calls with no reliable provider cost charge the conservative reservation amount.
+
+## Hybrid Smoke Test
+
+```bash
+services/ai/scripts/smoke-test-hybrid.sh
+```
+
+The smoke test validates local API health, hybrid readiness, cloud preview, local-first behavior, and budget output. It skips paid cloud calls unless `VALHALLA_AI_RUN_PAID_TESTS=1`.
+
+## Privacy Limits
+
+Prompt and response content remain unlogged by default. Cloud content logging requires a separate explicit opt-in and should remain disabled for normal operation. Valhalla records finding types and counts, not original secret values. LiteLLM/OpenAI keys are not stored in SQLite.
+
+## Deferred Phase 3
+
+Project-scoped local knowledge retrieval, RAG, embeddings, vector databases, repository indexing, long-term memory, browser UI, multiple paid providers, streaming, and provider-side tools remain deferred.
 
 ## Routing Rules
 
