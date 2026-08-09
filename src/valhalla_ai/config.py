@@ -72,6 +72,7 @@ class CloudConfig(BaseModel):
     escalation_mode: str = "manual"
     auto_complexity_threshold: int = Field(default=7, ge=0, le=10)
     allowed_sensitivities: list[str] = Field(default_factory=lambda: ["public", "private"])
+    trust_litellm_reported_cost: bool = False
     pricing_ceiling: dict[str, CloudPricingCeilingConfig] = Field(
         default_factory=lambda: {
             "cloud-fast": CloudPricingCeilingConfig(max_output_tokens=512),
@@ -375,6 +376,8 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("cloud", {})["gateway_timeout_seconds"] = float(value)
     if value := env.get("VALHALLA_AI_CLOUD_AUTO_THRESHOLD"):
         merged.setdefault("cloud", {})["auto_complexity_threshold"] = int(value)
+    if value := env.get("VALHALLA_AI_TRUST_LITELLM_REPORTED_COST"):
+        merged.setdefault("cloud", {})["trust_litellm_reported_cost"] = _parse_scalar(value)
     if value := env.get("VALHALLA_AI_CLOUD_DAILY_BUDGET_USD"):
         merged.setdefault("budgets", {})["daily_usd"] = value
     if value := env.get("VALHALLA_AI_CLOUD_PER_REQUEST_BUDGET_USD"):

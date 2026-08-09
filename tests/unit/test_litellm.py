@@ -31,7 +31,8 @@ def test_litellm_cost_extraction_from_body():
         "cloud-fast",
         4,
     )
-    assert response.actual_cost_usd == Decimal("0.000123")
+    assert response.provider_reported_cost_usd == Decimal("0.000123")
+    assert response.actual_cost_usd is None
 
 
 def test_litellm_cost_extraction_from_hidden_params():
@@ -40,7 +41,7 @@ def test_litellm_cost_extraction_from_hidden_params():
         "cloud-fast",
         4,
     )
-    assert response.actual_cost_usd == Decimal("0.000456")
+    assert response.provider_reported_cost_usd == Decimal("0.000456")
 
 
 def test_litellm_cost_extraction_from_header():
@@ -50,11 +51,12 @@ def test_litellm_cost_extraction_from_header():
         4,
         httpx.Headers({"x-litellm-response-cost": "0.000789"}),
     )
-    assert response.actual_cost_usd == Decimal("0.000789")
+    assert response.provider_reported_cost_usd == Decimal("0.000789")
 
 
 def test_litellm_cost_absent_remains_null():
     response = normalize_chat_response(_body(), "cloud-fast", 4)
+    assert response.provider_reported_cost_usd is None
     assert response.actual_cost_usd is None
 
 

@@ -127,6 +127,7 @@ class CloudInfo(BaseModel):
     redacted: bool = False
     sensitivity: Sensitivity = "private"
     reserved_cost_usd: float | None = None
+    provider_reported_cost_usd: float | None = None
     actual_cost_usd: float | None = None
     charged_cost_usd: float | None = None
     budget_mode: str | None = None

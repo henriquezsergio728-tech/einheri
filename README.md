@@ -279,6 +279,7 @@ VALHALLA_AI_CLOUD_COST_SAFETY_MULTIPLIER
 VALHALLA_AI_CLOUD_AUTO_THRESHOLD
 VALHALLA_AI_CLOUD_TIMEOUT
 VALHALLA_AI_CLOUD_CONTENT_LOGGING
+VALHALLA_AI_TRUST_LITELLM_REPORTED_COST
 ```
 
 ## Cloud Budgets
@@ -294,11 +295,24 @@ output token ceiling. Calls are rejected before provider execution when ceilings
 missing, invalid, above the per-request limit, above the remaining daily limit, or when a
 caller requests more output tokens than the alias allows.
 
-If LiteLLM returns a reliable actual cost, Valhalla records it and releases unused
-reservation. If the actual cost exceeds the configured-ceiling reservation, Valhalla records
-`budget_estimate_breach` and blocks further cloud calls for that alias until configuration is
-corrected or the process is restarted. If LiteLLM does not supply a reliable actual cost,
-the reservation is charged conservatively.
+LiteLLM-reported response cost is telemetry by default, not a settlement authority.
+`VALHALLA_AI_TRUST_LITELLM_REPORTED_COST` defaults to `false`, so a successful cloud
+request records any provider-reported cost as `provider_reported_cost_usd`, leaves
+`actual_cost_usd` unset, and charges the full reservation as `charged_cost_usd`. This keeps
+hard budgets conservative when a gateway cost map is missing, stale, or provider-estimated.
+
+Operators may set `VALHALLA_AI_TRUST_LITELLM_REPORTED_COST=true` only after validating that
+their LiteLLM gateway reports reliable costs for the configured aliases. In that mode,
+Valhalla treats the reported cost as `actual_cost_usd`, settles `charged_cost_usd` to that
+amount, and releases unused reservation. If the trusted actual cost exceeds the
+configured-ceiling reservation, Valhalla records `budget_estimate_breach` and blocks further
+cloud calls for that alias until configuration is corrected or the process is restarted. If
+LiteLLM does not supply a cost, the reservation is charged conservatively in either mode.
+
+LiteLLM can be configured with operator-provided model pricing through its gateway
+configuration, but Valhalla does not hard-code provider prices. The generated gateway
+template currently keeps model IDs and API keys environment-driven; custom gateway pricing
+should be supplied and validated by the operator before enabling reported-cost trust.
 
 The compatibility mode `admission` can use fixed alias reservations for call admission, but
 that is not a provider-charge guarantee and should not be described as a hard spending

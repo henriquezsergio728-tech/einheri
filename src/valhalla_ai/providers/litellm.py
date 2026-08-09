@@ -118,7 +118,7 @@ def normalize_chat_response(
     prompt_tokens = _safe_int(usage.get("prompt_tokens"))
     completion_tokens = _safe_int(usage.get("completion_tokens"))
     total_tokens = _safe_int(usage.get("total_tokens"))
-    cost = _extract_actual_cost(body, headers)
+    provider_reported_cost = _extract_provider_reported_cost(body, headers)
     provider_request_id = body.get("id") if isinstance(body.get("id"), str) else None
     if headers and not provider_request_id:
         provider_request_id = headers.get("x-request-id") or headers.get("x-litellm-request-id")
@@ -136,7 +136,8 @@ def normalize_chat_response(
         ),
         latency_ms=latency_ms,
         provider_request_id=provider_request_id,
-        actual_cost_usd=cost,
+        provider_reported_cost_usd=provider_reported_cost,
+        actual_cost_usd=None,
         raw=body,
     )
 
@@ -145,7 +146,7 @@ def _safe_int(value: Any) -> int | None:
     return value if isinstance(value, int) else None
 
 
-def _extract_actual_cost(
+def _extract_provider_reported_cost(
     body: dict[str, Any],
     headers: httpx.Headers | dict[str, str] | None,
 ) -> Decimal | None:

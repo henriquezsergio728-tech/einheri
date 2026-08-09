@@ -20,6 +20,7 @@ cloud:
   expert_alias: cloud-expert
   escalation_mode: manual
   auto_complexity_threshold: 7
+  trust_litellm_reported_cost: false
   allowed_sensitivities:
     - public
     - private

@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS ai_attempts (
   completion_tokens integer,
   total_tokens integer,
   estimated_cost_usd real,
+  provider_reported_cost_usd real,
   actual_cost_usd real,
   reserved_cost_usd real,
   budget_mode text,
@@ -122,6 +123,7 @@ def _migrate(connection: sqlite3.Connection) -> None:
         connection,
         "ai_attempts",
         {
+            "provider_reported_cost_usd": "real",
             "budget_mode": "text",
             "reservation_basis": "text",
             "budget_signal": "text",

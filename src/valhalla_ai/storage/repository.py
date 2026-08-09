@@ -87,11 +87,12 @@ class TelemetryRepository:
                 INSERT INTO ai_attempts (
                   attempt_id, request_id, sequence, created_at, execution_mode, route_trigger,
                   provider, model_alias, provider_model, is_cloud, status, prompt_tokens,
-                  completion_tokens, total_tokens, estimated_cost_usd, actual_cost_usd,
-                  reserved_cost_usd, budget_mode, reservation_basis, budget_signal,
+                  completion_tokens, total_tokens, estimated_cost_usd,
+                  provider_reported_cost_usd, actual_cost_usd, reserved_cost_usd,
+                  budget_mode, reservation_basis, budget_signal,
                   provider_request_id, latency_ms, error_code
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     attempt["attempt_id"],
@@ -109,6 +110,7 @@ class TelemetryRepository:
                     attempt.get("completion_tokens"),
                     attempt.get("total_tokens"),
                     _serialize_money(attempt.get("estimated_cost_usd")),
+                    _serialize_money(attempt.get("provider_reported_cost_usd")),
                     _serialize_money(attempt.get("actual_cost_usd")),
                     _serialize_money(attempt.get("reserved_cost_usd")),
                     attempt.get("budget_mode"),
@@ -125,8 +127,9 @@ class TelemetryRepository:
             rows = connection.execute(
                 """
                 SELECT sequence, provider, model_alias, provider_model, is_cloud, status,
-                       prompt_tokens, completion_tokens, total_tokens, actual_cost_usd,
-                       reserved_cost_usd, provider_request_id, latency_ms, error_code
+                       prompt_tokens, completion_tokens, total_tokens,
+                       provider_reported_cost_usd, actual_cost_usd, reserved_cost_usd,
+                       provider_request_id, latency_ms, error_code
                 FROM ai_attempts
                 WHERE request_id = ?
                 ORDER BY sequence ASC

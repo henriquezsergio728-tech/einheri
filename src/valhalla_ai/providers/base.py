@@ -37,6 +37,7 @@ class ProviderChatResponse(BaseModel):
     usage: Usage
     latency_ms: int
     provider_request_id: str | None = None
+    provider_reported_cost_usd: Decimal | None = None
     actual_cost_usd: Decimal | None = None
     raw: dict[str, Any] | None = None
 

@@ -81,12 +81,18 @@ class FakeCloudProvider(FakeProvider):
         *,
         reachable: bool = True,
         models: list[str] | None = None,
+        provider_reported_cost_usd: Decimal | float | None = None,
         actual_cost_usd: Decimal | float | None = None,
         fail: bool = False,
     ) -> None:
         super().__init__(reachable=reachable, models=models or ["cloud-fast", "cloud-expert"])
-        self.actual_cost_usd = (
-            Decimal(str(actual_cost_usd)) if actual_cost_usd is not None else None
+        reported_cost = (
+            provider_reported_cost_usd
+            if provider_reported_cost_usd is not None
+            else actual_cost_usd
+        )
+        self.provider_reported_cost_usd = (
+            Decimal(str(reported_cost)) if reported_cost is not None else None
         )
         self.fail = fail
         self.requests: list[ProviderChatRequest] = []
@@ -100,6 +106,7 @@ class FakeCloudProvider(FakeProvider):
             update={
                 "content": f"cloud answer from {request.model}",
                 "provider_request_id": "cloud-req-1",
-                "actual_cost_usd": self.actual_cost_usd,
+                "provider_reported_cost_usd": self.provider_reported_cost_usd,
+                "actual_cost_usd": None,
             }
         )

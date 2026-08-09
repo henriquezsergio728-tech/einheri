@@ -11,7 +11,12 @@ from valhalla_ai.config import Settings
 from valhalla_ai.main import create_test_app
 
 
-def hybrid_settings(tmp_path: Path, *, escalation_mode: str = "manual") -> Settings:
+def hybrid_settings(
+    tmp_path: Path,
+    *,
+    escalation_mode: str = "manual",
+    trust_litellm_reported_cost: bool = False,
+) -> Settings:
     return Settings(
         profile="hybrid",
         cloud={
@@ -19,6 +24,7 @@ def hybrid_settings(tmp_path: Path, *, escalation_mode: str = "manual") -> Setti
             "gateway_url": "http://127.0.0.1:4000",
             "gateway_key": "internal-test-key",
             "escalation_mode": escalation_mode,
+            "trust_litellm_reported_cost": trust_litellm_reported_cost,
             "pricing_ceiling": {
                 "cloud-fast": {
                     "input_usd_per_million_tokens": "0",
@@ -118,7 +124,74 @@ async def test_cloud_direct_sends_redacted_content_and_charges_unknown_cost(tmp_
     assert body["provider"] == "litellm"
     assert body["cloud"]["used"] is True
     assert body["cloud"]["charged_cost_usd"] == 0.05
+    assert body["cloud"]["actual_cost_usd"] is None
+    assert body["cloud"]["provider_reported_cost_usd"] is None
     assert "secret-value" not in cloud.requests[0].messages[0].content
+
+
+@pytest.mark.asyncio
+async def test_untrusted_provider_reported_cost_is_telemetry_not_settlement(tmp_path):
+    settings = hybrid_settings(tmp_path)
+    cloud = FakeCloudProvider(provider_reported_cost_usd=0.000014)
+    async with httpx.AsyncClient(
+        transport=transport(settings, cloud), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/chat",
+            json={
+                "messages": [{"role": "user", "content": "hi"}],
+                "execution_mode": "cloud_direct",
+                "allow_cloud": True,
+                "force_model": "cloud-fast",
+            },
+        )
+    body = response.json()
+    assert response.status_code == 200
+    assert body["cloud"]["reserved_cost_usd"] == 0.05
+    assert body["cloud"]["provider_reported_cost_usd"] == 0.000014
+    assert body["cloud"]["actual_cost_usd"] is None
+    assert body["cloud"]["charged_cost_usd"] == 0.05
+    with sqlite3.connect(settings.storage.database_path) as connection:
+        row = connection.execute(
+            """
+            SELECT provider_reported_cost_usd, actual_cost_usd, reserved_cost_usd
+            FROM ai_attempts
+            WHERE is_cloud = 1
+            """
+        ).fetchone()
+    assert row == (0.000014, None, 0.05)
+
+
+@pytest.mark.asyncio
+async def test_trusted_provider_reported_cost_is_used_for_settlement(tmp_path):
+    settings = hybrid_settings(tmp_path, trust_litellm_reported_cost=True)
+    cloud = FakeCloudProvider(provider_reported_cost_usd=0.000014)
+    async with httpx.AsyncClient(
+        transport=transport(settings, cloud), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/chat",
+            json={
+                "messages": [{"role": "user", "content": "hi"}],
+                "execution_mode": "cloud_direct",
+                "allow_cloud": True,
+                "force_model": "cloud-fast",
+            },
+        )
+    body = response.json()
+    assert response.status_code == 200
+    assert body["cloud"]["provider_reported_cost_usd"] == 0.000014
+    assert body["cloud"]["actual_cost_usd"] == 0.000014
+    assert body["cloud"]["charged_cost_usd"] == 0.000014
+    with sqlite3.connect(settings.storage.database_path) as connection:
+        row = connection.execute(
+            """
+            SELECT provider_reported_cost_usd, actual_cost_usd, reserved_cost_usd
+            FROM ai_attempts
+            WHERE is_cloud = 1
+            """
+        ).fetchone()
+    assert row == (0.000014, 0.000014, 0.05)
 
 
 @pytest.mark.asyncio
@@ -317,9 +390,49 @@ async def test_requested_output_limit_above_alias_max_rejected(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_actual_cost_above_reservation_blocks_alias_until_restart(tmp_path):
+async def test_untrusted_cost_above_reservation_does_not_block_alias(tmp_path):
     settings = hybrid_settings(tmp_path)
-    cloud = FakeCloudProvider(actual_cost_usd=0.06)
+    cloud = FakeCloudProvider(provider_reported_cost_usd=0.06)
+    async with httpx.AsyncClient(
+        transport=transport(settings, cloud), base_url="http://test"
+    ) as client:
+        first = await client.post(
+            "/v1/chat",
+            json={
+                "messages": [{"role": "user", "content": "hi"}],
+                "execution_mode": "cloud_direct",
+                "allow_cloud": True,
+                "force_model": "cloud-fast",
+            },
+        )
+        second = await client.post(
+            "/v1/chat",
+            json={
+                "messages": [{"role": "user", "content": "hi again"}],
+                "execution_mode": "cloud_direct",
+                "allow_cloud": True,
+                "force_model": "cloud-fast",
+            },
+        )
+    assert first.status_code == 200
+    assert first.json()["cloud"]["provider_reported_cost_usd"] == 0.06
+    assert first.json()["cloud"]["actual_cost_usd"] is None
+    assert first.json()["cloud"]["charged_cost_usd"] == 0.05
+    assert second.status_code == 200
+    with sqlite3.connect(settings.storage.database_path) as connection:
+        signal = connection.execute(
+            """
+            SELECT entry_type FROM cloud_budget_ledger
+            WHERE entry_type = 'budget_estimate_breach'
+            """
+        ).fetchone()
+    assert signal is None
+
+
+@pytest.mark.asyncio
+async def test_trusted_actual_cost_above_reservation_blocks_alias_until_restart(tmp_path):
+    settings = hybrid_settings(tmp_path, trust_litellm_reported_cost=True)
+    cloud = FakeCloudProvider(provider_reported_cost_usd=0.06)
     async with httpx.AsyncClient(
         transport=transport(settings, cloud), base_url="http://test"
     ) as client:
@@ -343,6 +456,8 @@ async def test_actual_cost_above_reservation_blocks_alias_until_restart(tmp_path
         )
     assert first.status_code == 200
     assert first.json()["cloud"]["reserved_cost_usd"] == 0.05
+    assert first.json()["cloud"]["provider_reported_cost_usd"] == 0.06
+    assert first.json()["cloud"]["actual_cost_usd"] == 0.06
     assert first.json()["cloud"]["charged_cost_usd"] == 0.06
     assert second.status_code == 402
     assert second.json()["error"]["details"]["budget_signal"] == "budget_estimate_breach"

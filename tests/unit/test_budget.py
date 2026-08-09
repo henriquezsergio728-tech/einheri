@@ -70,7 +70,12 @@ def test_phase_1_database_migration_preserves_history(tmp_path):
             row[1] for row in connection.execute("PRAGMA table_info(ai_attempts)").fetchall()
         }
     assert {"ai_attempts", "cloud_budget_reservations", "cloud_budget_ledger"} <= tables
-    assert {"budget_mode", "reservation_basis", "budget_signal"} <= columns
+    assert {
+        "provider_reported_cost_usd",
+        "budget_mode",
+        "reservation_basis",
+        "budget_signal",
+    } <= columns
 
 
 def test_concurrent_budget_reservations_allow_exactly_one(tmp_path):

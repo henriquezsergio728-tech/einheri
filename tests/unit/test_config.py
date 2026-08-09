@@ -23,6 +23,7 @@ def test_environment_overrides(tmp_path):
             "VALHALLA_AI_CLOUD_FAST_OUTPUT_USD_PER_1M_CEILING": "3.25",
             "VALHALLA_AI_CLOUD_FAST_MAX_OUTPUT_TOKENS": "256",
             "VALHALLA_AI_CLOUD_COST_SAFETY_MULTIPLIER": "1.10",
+            "VALHALLA_AI_TRUST_LITELLM_REPORTED_COST": "true",
         },
     )
     assert settings.models.lightweight == "qwen3:4b-test"
@@ -33,6 +34,7 @@ def test_environment_overrides(tmp_path):
     assert ceiling.output_usd_per_million_tokens == Decimal("3.25")
     assert ceiling.max_output_tokens == 256
     assert ceiling.safety_multiplier == Decimal("1.10")
+    assert settings.cloud.trust_litellm_reported_cost is True
 
 
 def test_default_lightweight_model_is_instruct():
@@ -74,6 +76,7 @@ def test_hybrid_profile_loading(tmp_path):
         storage={"database_path": tmp_path / "ai.db"},
     )
     assert settings.cloud.enabled is True
+    assert settings.cloud.trust_litellm_reported_cost is False
     assert settings.model_aliases["cloud-fast"] == "cloud-fast"
     assert settings.budgets.mode == "hard"
 

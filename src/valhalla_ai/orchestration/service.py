@@ -474,10 +474,15 @@ class OrchestrationService:
                 error_code=code,
             )
             raise OrchestrationError(code, str(exc)) from exc
+        trusted_actual_cost_usd = (
+            response.provider_reported_cost_usd
+            if self.settings.cloud.trust_litellm_reported_cost
+            else None
+        )
         settlement = self.budget.settle(
             reservation,
             attempt_id=attempt_id,
-            actual_cost_usd=response.actual_cost_usd,
+            actual_cost_usd=trusted_actual_cost_usd,
             success=True,
         )
         if settlement.estimate_breached:
@@ -564,8 +569,11 @@ class OrchestrationService:
                 redacted=scan.redacted,
                 sensitivity=request.sensitivity,
                 reserved_cost_usd=float(reservation_amount),
-                actual_cost_usd=float(response.actual_cost_usd)
-                if response.actual_cost_usd is not None
+                provider_reported_cost_usd=float(response.provider_reported_cost_usd)
+                if response.provider_reported_cost_usd is not None
+                else None,
+                actual_cost_usd=float(trusted_actual_cost_usd)
+                if trusted_actual_cost_usd is not None
                 else None,
                 charged_cost_usd=float(settlement.charged_usd),
                 budget_mode=budget_plan["mode"],
@@ -816,7 +824,14 @@ class OrchestrationService:
                 "prompt_tokens": response.usage.prompt_tokens if response else None,
                 "completion_tokens": response.usage.completion_tokens if response else None,
                 "total_tokens": response.usage.total_tokens if response else None,
-                "actual_cost_usd": response.actual_cost_usd if response else None,
+                "provider_reported_cost_usd": response.provider_reported_cost_usd
+                if response
+                else None,
+                "actual_cost_usd": (
+                    response.provider_reported_cost_usd
+                    if response and self.settings.cloud.trust_litellm_reported_cost
+                    else None
+                ),
                 "reserved_cost_usd": reserved_cost_usd,
                 "budget_mode": budget_plan.get("mode") if budget_plan else None,
                 "reservation_basis": budget_plan.get("reservation_basis") if budget_plan else None,
