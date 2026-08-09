@@ -51,11 +51,17 @@ def create_app() -> FastAPI:
         telemetry = TelemetryRepository(
             settings.storage.database_path, settings.storage.log_content
         )
-        service = OrchestrationService(settings, provider, telemetry, cloud_provider)
         knowledge_service = KnowledgeService(
             settings,
             KnowledgeRepository(settings.storage.database_path),
             provider,
+        )
+        service = OrchestrationService(
+            settings,
+            provider,
+            telemetry,
+            cloud_provider,
+            knowledge_service,
         )
         app.state.settings = settings
         app.state.provider = provider
@@ -78,12 +84,19 @@ def create_test_app(settings, provider, cloud_provider=None) -> FastAPI:
     api.state.settings = settings
     api.state.provider = provider
     api.state.cloud_provider = cloud_provider
-    api.state.service = OrchestrationService(settings, provider, telemetry, cloud_provider)
-    api.state.knowledge_service = KnowledgeService(
+    knowledge_service = KnowledgeService(
         settings,
         KnowledgeRepository(settings.storage.database_path),
         provider,
     )
+    api.state.service = OrchestrationService(
+        settings,
+        provider,
+        telemetry,
+        cloud_provider,
+        knowledge_service,
+    )
+    api.state.knowledge_service = knowledge_service
     _install_routes(api)
     return api
 

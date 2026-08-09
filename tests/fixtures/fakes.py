@@ -38,6 +38,7 @@ class FakeProvider:
         self.empty = empty
         self.reasoning_leak = reasoning_leak
         self.embedding_requests: list[ProviderEmbeddingRequest] = []
+        self.requests: list[ProviderChatRequest] = []
 
     async def health(self) -> ProviderHealth:
         if not self.reachable:
@@ -53,6 +54,7 @@ class FakeProvider:
         return [ProviderModel(name=name) for name in self.model_names]
 
     async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse:
+        self.requests.append(request)
         if self.timeout:
             raise ProviderTimeout("timeout")
         if self.empty:
@@ -117,8 +119,8 @@ class FakeCloudProvider(FakeProvider):
         self.requests: list[ProviderChatRequest] = []
 
     async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse:
-        self.requests.append(request)
         if self.fail:
+            self.requests.append(request)
             raise CloudProviderError("synthetic cloud failure")
         response = await super().chat(request)
         return response.model_copy(

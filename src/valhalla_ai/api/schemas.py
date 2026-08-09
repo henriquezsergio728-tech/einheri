@@ -27,6 +27,10 @@ ErrorCode = Literal[
     "CLOUD_PROVIDER_ERROR",
     "CLOUD_MODEL_UNAVAILABLE",
     "KNOWLEDGE_DISABLED",
+    "KNOWLEDGE_COLLECTION_NOT_FOUND",
+    "KNOWLEDGE_RETRIEVAL_FAILED",
+    "KNOWLEDGE_CONTEXT_EMPTY",
+    "KNOWLEDGE_CLOUD_NOT_ALLOWED",
     "COLLECTION_NOT_FOUND",
     "SOURCE_SECURITY_ERROR",
     "EMBEDDING_MODEL_UNAVAILABLE",
@@ -38,6 +42,7 @@ MessageRole = Literal["system", "user", "assistant"]
 ModelAlias = Literal["local-fast", "local-general", "cloud-fast", "cloud-expert"]
 ExecutionMode = Literal["local_only", "local_first", "cloud_direct", "local_then_cloud_review"]
 Sensitivity = Literal["public", "private", "secret"]
+KnowledgeRetrievalMode = Literal["lexical", "vector", "hybrid"]
 
 
 class ErrorBody(BaseModel):
@@ -89,17 +94,35 @@ class RouteResponse(BaseModel):
     cloud: dict[str, Any] = Field(default_factory=dict)
 
 
+class KnowledgeRequest(BaseModel):
+    collections: list[str] = Field(min_length=1)
+    mode: KnowledgeRetrievalMode = "hybrid"
+    top_k: int | None = Field(default=None, ge=1, le=50)
+
+    @field_validator("collections")
+    @classmethod
+    def collections_are_clean_unique(cls, values: list[str]) -> list[str]:
+        clean = [value.strip() for value in values]
+        if any(not value for value in clean):
+            raise ValueError("knowledge collection references cannot be blank")
+        if len(set(clean)) != len(clean):
+            raise ValueError("knowledge collections cannot contain duplicates")
+        return clean
+
+
 class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1)
     task_type: str | None = Field(default=None, max_length=64)
     force_model: str | None = None
     execution_mode: ExecutionMode = "local_only"
     allow_cloud: bool = False
+    allow_knowledge_cloud: bool = False
     sensitivity: Sensitivity = "private"
     fallback_to_local: bool = False
     temperature: float = Field(default=0.2, ge=0, le=2)
     max_tokens: int | None = Field(default=1000, ge=1)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    knowledge: KnowledgeRequest | None = None
 
     @model_validator(mode="after")
     def metadata_is_object(self) -> ChatRequest:
@@ -142,6 +165,33 @@ class CloudInfo(BaseModel):
     error_code: str | None = None
 
 
+class KnowledgeCitation(BaseModel):
+    id: str
+    collection: str
+    collection_id: str
+    source_id: str
+    document_id: str
+    chunk_id: str
+    display_name: str
+    start_line: int | None = None
+    end_line: int | None = None
+    retrieval_method: str
+    score: float
+
+
+class KnowledgeInfo(BaseModel):
+    used: bool = False
+    collections: list[str] = Field(default_factory=list)
+    retrieval_mode: KnowledgeRetrievalMode | None = None
+    evidence_available: int = 0
+    evidence_selected: int = 0
+    context_chars: int = 0
+    context_truncated: bool = False
+    retrieval_latency_ms: int | None = None
+    allow_knowledge_cloud: bool = False
+    citations: list[KnowledgeCitation] = Field(default_factory=list)
+
+
 class AttemptInfo(BaseModel):
     sequence: int
     provider: str
@@ -162,6 +212,7 @@ class ChatResponse(BaseModel):
     timing: Timing
     routing: RoutingInfo
     cloud: CloudInfo = Field(default_factory=CloudInfo)
+    knowledge: KnowledgeInfo = Field(default_factory=KnowledgeInfo)
     attempts: list[AttemptInfo] = Field(default_factory=list)
 
 
@@ -233,6 +284,7 @@ class CloudPreviewResponse(BaseModel):
     findings: list[FindingInfo] = Field(default_factory=list)
     messages: list[ChatMessage] = Field(default_factory=list)
     budget: dict[str, Any] = Field(default_factory=dict)
+    knowledge: KnowledgeInfo = Field(default_factory=KnowledgeInfo)
     reason: str | None = None
 
 

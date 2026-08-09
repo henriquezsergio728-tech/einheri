@@ -7,7 +7,7 @@ from typing import Annotated
 
 import typer
 
-from valhalla_ai.api.schemas import ChatMessage, ChatRequest
+from valhalla_ai.api.schemas import ChatMessage, ChatRequest, KnowledgeRequest
 from valhalla_ai.config import Settings, load_settings
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.orchestration.router import DeterministicRouter
@@ -33,7 +33,15 @@ async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProv
             settings.cloud.gateway_timeout_seconds,
         )
     telemetry = TelemetryRepository(settings.storage.database_path, settings.storage.log_content)
-    return OrchestrationService(settings, provider, telemetry, cloud_provider), provider
+    knowledge_service = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    return (
+        OrchestrationService(settings, provider, telemetry, cloud_provider, knowledge_service),
+        provider,
+    )
 
 
 async def _knowledge_service(settings: Settings) -> tuple[KnowledgeService, OllamaProvider]:
@@ -115,6 +123,10 @@ def ask(
     model: Annotated[str | None, typer.Option("--model")] = None,
     mode: Annotated[str, typer.Option("--mode")] = "local_only",
     allow_cloud: Annotated[bool, typer.Option("--allow-cloud")] = False,
+    allow_knowledge_cloud: Annotated[bool, typer.Option("--allow-knowledge-cloud")] = False,
+    knowledge: Annotated[list[str] | None, typer.Option("--knowledge")] = None,
+    knowledge_mode: Annotated[str, typer.Option("--knowledge-mode")] = "hybrid",
+    knowledge_top_k: Annotated[int | None, typer.Option("--knowledge-top-k")] = None,
     sensitivity: Annotated[str, typer.Option("--sensitivity")] = "private",
     fallback_to_local: Annotated[bool, typer.Option("--fallback-to-local")] = False,
     temperature: Annotated[float, typer.Option("--temperature")] = 0.2,
@@ -127,6 +139,15 @@ def ask(
         settings = load_settings()
         service, provider = await _service(settings)
         try:
+            knowledge_request = (
+                KnowledgeRequest(
+                    collections=knowledge,
+                    mode=knowledge_mode,
+                    top_k=knowledge_top_k,
+                )
+                if knowledge
+                else None
+            )
             response = await service.chat(
                 ChatRequest(
                     messages=[ChatMessage(role="user", content=prompt)],
@@ -134,10 +155,12 @@ def ask(
                     force_model=model,
                     execution_mode=mode,
                     allow_cloud=allow_cloud,
+                    allow_knowledge_cloud=allow_knowledge_cloud,
                     sensitivity=sensitivity,
                     fallback_to_local=fallback_to_local,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    knowledge=knowledge_request,
                 ),
                 request_id="cli",
             )
@@ -159,6 +182,14 @@ def ask(
             _print_json(response.model_dump())
         else:
             typer.echo(f"provider: {response.provider} alias: {response.model_alias}", err=True)
+            if response.knowledge.used:
+                typer.echo(
+                    "knowledge: "
+                    f"{response.knowledge.evidence_selected}/"
+                    f"{response.knowledge.evidence_available} evidence, "
+                    f"{response.knowledge.context_chars} chars",
+                    err=True,
+                )
             if response.cloud.used:
                 cost = response.cloud.actual_cost_usd
                 charged = response.cloud.charged_cost_usd
@@ -214,6 +245,10 @@ def cloud_preview(
     model: Annotated[str | None, typer.Option("--model")] = None,
     mode: Annotated[str, typer.Option("--mode")] = "cloud_direct",
     allow_cloud: Annotated[bool, typer.Option("--allow-cloud")] = False,
+    allow_knowledge_cloud: Annotated[bool, typer.Option("--allow-knowledge-cloud")] = False,
+    knowledge: Annotated[list[str] | None, typer.Option("--knowledge")] = None,
+    knowledge_mode: Annotated[str, typer.Option("--knowledge-mode")] = "hybrid",
+    knowledge_top_k: Annotated[int | None, typer.Option("--knowledge-top-k")] = None,
     sensitivity: Annotated[str, typer.Option("--sensitivity")] = "private",
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
@@ -223,13 +258,24 @@ def cloud_preview(
         settings = load_settings()
         service, provider = await _service(settings)
         try:
+            knowledge_request = (
+                KnowledgeRequest(
+                    collections=knowledge,
+                    mode=knowledge_mode,
+                    top_k=knowledge_top_k,
+                )
+                if knowledge
+                else None
+            )
             response = await service.cloud_preview(
                 ChatRequest(
                     messages=[ChatMessage(role="user", content=prompt)],
                     force_model=model,
                     execution_mode=mode,
                     allow_cloud=allow_cloud,
+                    allow_knowledge_cloud=allow_knowledge_cloud,
                     sensitivity=sensitivity,
+                    knowledge=knowledge_request,
                 )
             )
         finally:
@@ -241,6 +287,13 @@ def cloud_preview(
             if response.reason:
                 typer.echo(f"reason: {response.reason}")
             typer.echo(f"selected_alias: {response.selected_alias}")
+            if response.knowledge.used:
+                typer.echo(
+                    "knowledge: "
+                    f"{response.knowledge.evidence_selected}/"
+                    f"{response.knowledge.evidence_available} evidence, "
+                    f"{response.knowledge.context_chars} chars"
+                )
             typer.echo(f"redacted: {response.redacted}")
             for finding in response.findings:
                 typer.echo(f"finding: {finding.type} {finding.severity} x{finding.count}")

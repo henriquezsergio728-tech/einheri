@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 from fastapi import Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette import status
@@ -33,6 +34,10 @@ ERROR_STATUS = {
     "CLOUD_PROVIDER_ERROR": status.HTTP_502_BAD_GATEWAY,
     "CLOUD_MODEL_UNAVAILABLE": status.HTTP_503_SERVICE_UNAVAILABLE,
     "KNOWLEDGE_DISABLED": status.HTTP_403_FORBIDDEN,
+    "KNOWLEDGE_COLLECTION_NOT_FOUND": status.HTTP_404_NOT_FOUND,
+    "KNOWLEDGE_RETRIEVAL_FAILED": status.HTTP_502_BAD_GATEWAY,
+    "KNOWLEDGE_CONTEXT_EMPTY": status.HTTP_404_NOT_FOUND,
+    "KNOWLEDGE_CLOUD_NOT_ALLOWED": status.HTTP_403_FORBIDDEN,
     "COLLECTION_NOT_FOUND": status.HTTP_404_NOT_FOUND,
     "SOURCE_SECURITY_ERROR": status.HTTP_400_BAD_REQUEST,
     "EMBEDDING_MODEL_UNAVAILABLE": status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -67,7 +72,7 @@ def error_response(
     )
     return JSONResponse(
         status_code=ERROR_STATUS.get(code, status.HTTP_500_INTERNAL_SERVER_ERROR),
-        content=envelope.model_dump(),
+        content=jsonable_encoder(envelope.model_dump()),
     )
 
 

@@ -192,6 +192,9 @@ class KnowledgeConfig(BaseModel):
     chunk_overlap_chars: int = Field(default=200, ge=0, le=4000)
     max_vector_candidates: int = Field(default=5000, ge=1, le=100000)
     batch_size: int = Field(default=16, ge=1, le=128)
+    chat_top_k: int = Field(default=6, ge=1, le=50)
+    chat_max_collections: int = Field(default=4, ge=1, le=20)
+    chat_context_max_chars: int = Field(default=8000, ge=500, le=64000)
     ignore_patterns: list[str] = Field(
         default_factory=lambda: [
             ".git",
@@ -469,6 +472,12 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("knowledge", {})["max_vector_candidates"] = int(value)
     if value := env.get("VALHALLA_AI_KNOWLEDGE_BATCH_SIZE"):
         merged.setdefault("knowledge", {})["batch_size"] = int(value)
+    if value := env.get("VALHALLA_AI_KNOWLEDGE_CHAT_TOP_K"):
+        merged.setdefault("knowledge", {})["chat_top_k"] = int(value)
+    if value := env.get("VALHALLA_AI_KNOWLEDGE_CHAT_MAX_COLLECTIONS"):
+        merged.setdefault("knowledge", {})["chat_max_collections"] = int(value)
+    if value := env.get("VALHALLA_AI_KNOWLEDGE_CONTEXT_MAX_CHARS"):
+        merged.setdefault("knowledge", {})["chat_context_max_chars"] = int(value)
     return merged
 
 

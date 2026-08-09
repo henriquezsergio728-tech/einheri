@@ -14,11 +14,14 @@ from valhalla_ai.api.schemas import (
     ChatResponse,
     CloudInfo,
     CloudPreviewResponse,
+    KnowledgeInfo,
     ModelsResponse,
     RoutingInfo,
     Timing,
 )
 from valhalla_ai.config import Settings
+from valhalla_ai.knowledge.models import SearchResult
+from valhalla_ai.orchestration.knowledge_context import KnowledgeContext, KnowledgeContextBuilder
 from valhalla_ai.orchestration.router import DeterministicRouter, RouteDecision, UnknownModelAlias
 from valhalla_ai.privacy import scan_and_redact
 from valhalla_ai.providers.base import (
@@ -53,10 +56,12 @@ class OrchestrationService:
         provider: ChatProvider,
         telemetry: TelemetryRepository,
         cloud_provider: ChatProvider | None = None,
+        knowledge_service=None,
     ) -> None:
         self.settings = settings
         self.provider = provider
         self.cloud_provider = cloud_provider
+        self.knowledge_service = knowledge_service
         self.telemetry = telemetry
         self.budget = BudgetRepository(settings.storage.database_path)
         self.router = DeterministicRouter(settings)
@@ -126,6 +131,12 @@ class OrchestrationService:
         started = time.perf_counter()
         prompt = "\n".join(message.content for message in request.messages)
         self._validate_limits(request, prompt)
+        self._validate_knowledge_options(request)
+
+        if request.knowledge and request.execution_mode == "cloud_direct":
+            self._validate_knowledge_cloud_boundary(request)
+        if request.knowledge and request.execution_mode == "local_then_cloud_review":
+            self._validate_knowledge_cloud_boundary(request)
 
         if request.force_model in self.settings.cloud_model_aliases:
             if request.execution_mode not in {"cloud_direct", "local_first"}:
@@ -138,6 +149,8 @@ class OrchestrationService:
                     "CLOUD_NOT_ALLOWED",
                     "Cloud model aliases require allow_cloud=true.",
                 )
+            if request.knowledge:
+                self._validate_knowledge_cloud_boundary(request)
             return await self._cloud_direct(request, request_id, started, request.force_model)
         if request.force_model and request.force_model not in self.settings.local_model_aliases:
             raise OrchestrationError("INVALID_REQUEST", "Unknown model alias.")
@@ -148,9 +161,27 @@ class OrchestrationService:
         if request.execution_mode == "local_then_cloud_review":
             return await self._local_then_cloud_review(request, request_id, started)
 
-        local_response = await self._run_local(request, request_id, sequence=1)
+        knowledge_context = await self._prepare_knowledge_context(request)
+        local_response = await self._run_local(
+            request,
+            request_id,
+            sequence=1,
+            knowledge_context=knowledge_context,
+        )
         should_escalate, trigger, reason = self._should_auto_escalate(request, local_response)
         if request.execution_mode == "local_first" and should_escalate:
+            if request.knowledge and not request.allow_knowledge_cloud:
+                local_response.cloud = CloudInfo(
+                    used=False,
+                    attempted=False,
+                    sensitivity=request.sensitivity,
+                    fallback_to_local=False,
+                    error_code="knowledge_cloud_not_allowed",
+                )
+                local_response.routing.trigger = "knowledge_cloud_not_allowed"
+                total_ms = int((time.perf_counter() - started) * 1000)
+                local_response.timing.total_ms = total_ms
+                return local_response
             alias = self.settings.cloud.expert_alias
             try:
                 return await self._cloud_direct(
@@ -161,6 +192,7 @@ class OrchestrationService:
                     trigger=trigger,
                     reason=reason,
                     prior_attempts=local_response.attempts,
+                    prepared_knowledge_context=knowledge_context,
                 )
             except OrchestrationError as exc:
                 local_response.cloud = CloudInfo(
@@ -186,36 +218,50 @@ class OrchestrationService:
     async def cloud_preview(self, request: ChatRequest) -> CloudPreviewResponse:
         prompt = "\n".join(message.content for message in request.messages)
         self._validate_limits(request, prompt)
+        self._validate_knowledge_options(request)
         alias = self._selected_cloud_alias(request)
+        knowledge_context = await self._prepare_knowledge_context(request)
+        cloud_request = self._request_with_knowledge_context(request, knowledge_context)
+        if request.knowledge and not request.allow_knowledge_cloud:
+            return CloudPreviewResponse(
+                eligible=False,
+                selected_alias=alias,
+                sensitivity=request.sensitivity,
+                knowledge=knowledge_context.info if knowledge_context else KnowledgeInfo(),
+                reason="KNOWLEDGE_CLOUD_NOT_ALLOWED",
+            )
         try:
-            self._validate_cloud_policy(request)
+            self._validate_cloud_policy(cloud_request)
         except OrchestrationError as exc:
             return CloudPreviewResponse(
                 eligible=False,
                 selected_alias=alias,
                 sensitivity=request.sensitivity,
+                knowledge=knowledge_context.info if knowledge_context else KnowledgeInfo(),
                 reason=exc.code,
             )
-        scan = scan_and_redact(request.messages)
-        if request.sensitivity == "secret" or scan.blocked:
+        scan = scan_and_redact(cloud_request.messages)
+        if cloud_request.sensitivity == "secret" or scan.blocked:
             return CloudPreviewResponse(
                 eligible=False,
                 selected_alias=alias,
-                sensitivity=request.sensitivity,
+                sensitivity=cloud_request.sensitivity,
                 redacted=scan.redacted,
                 findings=[finding.__dict__ for finding in scan.findings],
+                knowledge=knowledge_context.info if knowledge_context else KnowledgeInfo(),
                 reason="critical_secret_detected",
             )
         try:
-            budget_plan = self._cloud_budget_plan(alias, scan.messages, request)
+            budget_plan = self._cloud_budget_plan(alias, scan.messages, cloud_request)
         except OrchestrationError as exc:
             return CloudPreviewResponse(
                 eligible=False,
                 selected_alias=alias,
-                sensitivity=request.sensitivity,
+                sensitivity=cloud_request.sensitivity,
                 redacted=scan.redacted,
                 findings=[finding.__dict__ for finding in scan.findings],
                 messages=scan.messages,
+                knowledge=knowledge_context.info if knowledge_context else KnowledgeInfo(),
                 reason=exc.code.lower(),
                 budget=exc.details,
             )
@@ -232,11 +278,12 @@ class OrchestrationService:
         return CloudPreviewResponse(
             eligible=bool(budget["allowed"]),
             selected_alias=alias,
-            sensitivity=request.sensitivity,
+            sensitivity=cloud_request.sensitivity,
             redacted=scan.redacted,
             findings=[finding.__dict__ for finding in scan.findings],
             messages=scan.messages,
             budget=budget,
+            knowledge=knowledge_context.info if knowledge_context else KnowledgeInfo(),
             reason=None if budget["allowed"] else "cloud_budget_exceeded",
         )
 
@@ -252,15 +299,175 @@ class OrchestrationService:
                 {"model": model_name},
             )
 
+    async def _prepare_knowledge_context(self, request: ChatRequest) -> KnowledgeContext | None:
+        if request.knowledge is None:
+            return None
+        if self.knowledge_service is None:
+            raise OrchestrationError(
+                "KNOWLEDGE_DISABLED",
+                "Knowledge service is not configured for chat orchestration.",
+            )
+        query = self._latest_user_query(request)
+        mode = request.knowledge.mode
+        top_k = request.knowledge.top_k or self.settings.knowledge.chat_top_k
+        started = time.perf_counter()
+        collections = []
+        results: list[SearchResult] = []
+        try:
+            for collection_ref in request.knowledge.collections:
+                collection = self.knowledge_service.get_collection(collection_ref)
+                collections.append(collection)
+                results.extend(
+                    await self.knowledge_service.search(
+                        collection_ref,
+                        query,
+                        top_k=top_k,
+                        mode=mode,
+                    )
+                )
+        except OrchestrationError as exc:
+            if exc.code == "COLLECTION_NOT_FOUND":
+                raise OrchestrationError(
+                    "KNOWLEDGE_COLLECTION_NOT_FOUND",
+                    "Knowledge collection was not found.",
+                    exc.details,
+                ) from exc
+            if exc.code in {
+                "KNOWLEDGE_DISABLED",
+                "EMBEDDING_MODEL_UNAVAILABLE",
+                "EMBEDDING_FAILED",
+                "OLLAMA_UNAVAILABLE",
+                "INFERENCE_TIMEOUT",
+            }:
+                raise
+            raise OrchestrationError(
+                "KNOWLEDGE_RETRIEVAL_FAILED",
+                "Knowledge retrieval failed.",
+            ) from exc
+        retrieval_latency_ms = int((time.perf_counter() - started) * 1000)
+        results = self._merge_knowledge_results(results)
+        if not results:
+            raise OrchestrationError(
+                "KNOWLEDGE_CONTEXT_EMPTY",
+                "Knowledge retrieval returned no evidence for the request.",
+                {"collections": request.knowledge.collections, "mode": mode},
+            )
+        builder = KnowledgeContextBuilder(max_chars=self.settings.knowledge.chat_context_max_chars)
+        context = builder.build(
+            collections=collections,
+            mode=mode,
+            results=results,
+            retrieval_latency_ms=retrieval_latency_ms,
+            allow_knowledge_cloud=request.allow_knowledge_cloud,
+        )
+        if context.info.evidence_selected == 0:
+            raise OrchestrationError(
+                "KNOWLEDGE_CONTEXT_EMPTY",
+                "Retrieved evidence exceeded the configured knowledge context budget.",
+                {
+                    "evidence_available": context.info.evidence_available,
+                    "context_max_chars": self.settings.knowledge.chat_context_max_chars,
+                },
+            )
+        return context
+
+    def _latest_user_query(self, request: ChatRequest) -> str:
+        for message in reversed(request.messages):
+            if message.role == "user":
+                return message.content
+        raise OrchestrationError(
+            "INVALID_REQUEST",
+            "Knowledge chat requires at least one user message for retrieval.",
+        )
+
+    def _merge_knowledge_results(self, results: list[SearchResult]) -> list[SearchResult]:
+        deduped: dict[str, SearchResult] = {}
+        for result in sorted(
+            results,
+            key=lambda item: (-item.score, item.collection_id, item.path, item.start_line or 0),
+        ):
+            deduped.setdefault(result.chunk_id, result)
+        return list(deduped.values())
+
+    def _messages_with_knowledge_context(
+        self,
+        request: ChatRequest,
+        context: KnowledgeContext | None,
+    ) -> list[ChatMessage]:
+        if context is None:
+            return request.messages
+        return [*context.messages, *request.messages]
+
+    def _request_with_knowledge_context(
+        self,
+        request: ChatRequest,
+        context: KnowledgeContext | None,
+    ) -> ChatRequest:
+        if context is None or request.knowledge is None:
+            return request
+        return request.model_copy(
+            update={
+                "messages": self._messages_with_knowledge_context(request, context),
+                "knowledge": None,
+            }
+        )
+
+    def _validate_knowledge_options(self, request: ChatRequest) -> None:
+        if request.knowledge is None:
+            return
+        if len(request.knowledge.collections) > self.settings.knowledge.chat_max_collections:
+            raise OrchestrationError(
+                "INVALID_REQUEST",
+                "Too many knowledge collections requested.",
+                {"max_collections": self.settings.knowledge.chat_max_collections},
+            )
+        top_k = request.knowledge.top_k or self.settings.knowledge.chat_top_k
+        if top_k > self.settings.knowledge.chat_top_k:
+            raise OrchestrationError(
+                "INVALID_REQUEST",
+                "Knowledge top_k exceeds the configured chat limit.",
+                {"max_top_k": self.settings.knowledge.chat_top_k},
+            )
+
+    def _validate_knowledge_cloud_boundary(self, request: ChatRequest) -> None:
+        if request.knowledge and not request.allow_knowledge_cloud:
+            raise OrchestrationError(
+                "KNOWLEDGE_CLOUD_NOT_ALLOWED",
+                "Knowledge-derived material requires allow_knowledge_cloud=true before cloud use.",
+            )
+
+    def _knowledge_telemetry_metadata(
+        self,
+        context: KnowledgeContext | None,
+    ) -> dict[str, object]:
+        if context is None:
+            return {"knowledge_used": False}
+        info = context.info
+        return {
+            "knowledge_used": True,
+            "knowledge_collection_count": len(info.collections),
+            "knowledge_collections": info.collections,
+            "knowledge_retrieval_mode": info.retrieval_mode,
+            "knowledge_evidence_available": info.evidence_available,
+            "knowledge_evidence_selected": info.evidence_selected,
+            "knowledge_context_chars": info.context_chars,
+            "knowledge_context_truncated": info.context_truncated,
+            "knowledge_retrieval_latency_ms": info.retrieval_latency_ms,
+        }
+
     async def _run_local(
         self,
         request: ChatRequest,
         request_id: str,
         *,
         sequence: int,
+        knowledge_context: KnowledgeContext | None = None,
     ) -> ChatResponse:
         started = time.perf_counter()
         prompt = "\n".join(message.content for message in request.messages)
+        if knowledge_context is None:
+            knowledge_context = await self._prepare_knowledge_context(request)
+        provider_messages = self._messages_with_knowledge_context(request, knowledge_context)
         decision = await self.route_prompt(
             prompt,
             request.task_type,
@@ -276,7 +483,7 @@ class OrchestrationService:
             provider_response = await self.provider.chat(
                 ProviderChatRequest(
                     model=decision.selected_model,
-                    messages=request.messages,
+                    messages=provider_messages,
                     temperature=(
                         request.temperature if "temperature" in request.model_fields_set else None
                     ),
@@ -315,6 +522,7 @@ class OrchestrationService:
                     attempted=False,
                     sensitivity=request.sensitivity,
                 ),
+                knowledge=knowledge_context.info if knowledge_context else KnowledgeInfo(),
                 attempts=[attempt],
             )
         except ProviderUnavailable as exc:
@@ -388,6 +596,8 @@ class OrchestrationService:
                         "execution_mode": request.execution_mode,
                         "sensitivity": request.sensitivity,
                         "allow_cloud": request.allow_cloud,
+                        "allow_knowledge_cloud": request.allow_knowledge_cloud,
+                        **self._knowledge_telemetry_metadata(knowledge_context),
                     },
                     prompt_content=prompt,
                     response_content=provider_response.content if provider_response else None,
@@ -404,9 +614,14 @@ class OrchestrationService:
         trigger: str = "explicit_cloud_direct",
         reason: str = "Explicit cloud execution",
         prior_attempts: list[AttemptInfo] | None = None,
+        prepared_knowledge_context: KnowledgeContext | None = None,
     ) -> ChatResponse:
         self._validate_cloud_policy(request)
-        scan = scan_and_redact(request.messages)
+        knowledge_context = prepared_knowledge_context
+        if knowledge_context is None:
+            knowledge_context = await self._prepare_knowledge_context(request)
+        cloud_request = self._request_with_knowledge_context(request, knowledge_context)
+        scan = scan_and_redact(cloud_request.messages)
         if request.sensitivity == "secret" or scan.blocked:
             raise OrchestrationError(
                 "SENSITIVE_CONTENT_BLOCKED",
@@ -420,7 +635,7 @@ class OrchestrationService:
                 "restart after correcting pricing ceilings.",
                 {"model_alias": alias, "budget_signal": "budget_estimate_breach"},
             )
-        budget_plan = self._cloud_budget_plan(alias, scan.messages, request)
+        budget_plan = self._cloud_budget_plan(alias, scan.messages, cloud_request)
         reservation_amount = budget_plan["reservation_usd"]
         try:
             reservation = self.budget.reserve(
@@ -450,7 +665,9 @@ class OrchestrationService:
                     model=alias,
                     messages=scan.messages,
                     temperature=(
-                        request.temperature if "temperature" in request.model_fields_set else None
+                        cloud_request.temperature
+                        if "temperature" in cloud_request.model_fields_set
+                        else None
                     ),
                     max_tokens=budget_plan["max_output_tokens"],
                 )
@@ -538,9 +755,11 @@ class OrchestrationService:
                     "execution_mode": request.execution_mode,
                     "sensitivity": request.sensitivity,
                     "allow_cloud": request.allow_cloud,
+                    "allow_knowledge_cloud": request.allow_knowledge_cloud,
                     "redacted": scan.redacted,
                     "route_trigger": trigger,
                     "findings": [finding.__dict__ for finding in scan.findings],
+                    **self._knowledge_telemetry_metadata(knowledge_context),
                 },
                 prompt_content="\n".join(message.content for message in scan.messages),
                 response_content=response.content,
@@ -580,6 +799,7 @@ class OrchestrationService:
                 reservation_basis=budget_plan["reservation_basis"],
                 provider_request_id=response.provider_request_id,
             ),
+            knowledge=knowledge_context.info if knowledge_context else KnowledgeInfo(),
             attempts=attempts,
         )
 
@@ -589,16 +809,26 @@ class OrchestrationService:
         request_id: str,
         started: float,
     ) -> ChatResponse:
-        local = await self._run_local(request, request_id, sequence=1)
+        knowledge_context = await self._prepare_knowledge_context(request)
+        local = await self._run_local(
+            request,
+            request_id,
+            sequence=1,
+            knowledge_context=knowledge_context,
+        )
         review_messages = [
-            *request.messages,
+            *self._messages_with_knowledge_context(request, knowledge_context),
             ChatMessage(
                 role="assistant",
                 content=f"Local draft for review:\n{local.content}",
             ),
         ]
         review_request = request.model_copy(
-            update={"messages": review_messages, "force_model": self.settings.cloud.expert_alias}
+            update={
+                "messages": review_messages,
+                "force_model": self.settings.cloud.expert_alias,
+                "knowledge": None,
+            }
         )
         try:
             return await self._cloud_direct(
@@ -609,6 +839,7 @@ class OrchestrationService:
                 trigger="review_workflow",
                 reason="Explicit local-then-cloud review",
                 prior_attempts=local.attempts,
+                prepared_knowledge_context=knowledge_context,
             )
         except OrchestrationError as exc:
             if request.fallback_to_local:
