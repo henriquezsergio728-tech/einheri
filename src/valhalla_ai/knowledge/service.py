@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+from valhalla_ai.config import Settings
+from valhalla_ai.knowledge.chunking import chunk_text
+from valhalla_ai.knowledge.models import Collection, SearchMode, SearchResult
+from valhalla_ai.knowledge.sources import SourceSecurityError, discover_documents
+from valhalla_ai.orchestration.service import OrchestrationError
+from valhalla_ai.providers.base import (
+    EmbeddingProvider,
+    ProviderEmbeddingRequest,
+    ProviderInferenceError,
+    ProviderMalformedResponse,
+    ProviderTimeout,
+    ProviderUnavailable,
+)
+from valhalla_ai.storage.knowledge import KnowledgeRepository
+
+logger = logging.getLogger(__name__)
+
+
+class KnowledgeService:
+    def __init__(
+        self,
+        settings: Settings,
+        repository: KnowledgeRepository,
+        embedding_provider: EmbeddingProvider,
+    ) -> None:
+        self.settings = settings
+        self.repository = repository
+        self.embedding_provider = embedding_provider
+
+    async def embedding_status(self) -> dict[str, Any]:
+        try:
+            models = await self.embedding_provider.list_models()
+        except (ProviderUnavailable, ProviderTimeout, ProviderInferenceError):
+            return {
+                "enabled": self.settings.knowledge.enabled,
+                "embedding_model": self.settings.models.embedding,
+                "embedding_available": False,
+            }
+        available = {model.name for model in models}
+        return {
+            "enabled": self.settings.knowledge.enabled,
+            "embedding_model": self.settings.models.embedding,
+            "embedding_available": self.settings.models.embedding in available,
+        }
+
+    def create_collection(self, name: str, description: str | None = None) -> Collection:
+        self._require_enabled()
+        return self.repository.create_collection(name, description)
+
+    def list_collections(self) -> list[Collection]:
+        self._require_enabled()
+        return self.repository.list_collections()
+
+    def get_collection(self, collection: str) -> Collection:
+        self._require_enabled()
+        try:
+            return self.repository.get_collection(collection)
+        except KeyError as exc:
+            raise OrchestrationError(
+                "COLLECTION_NOT_FOUND",
+                "Knowledge collection was not found.",
+                {"collection": collection},
+            ) from exc
+
+    def delete_collection(self, collection: str) -> None:
+        self._require_enabled()
+        self.get_collection(collection)
+        self.repository.delete_collection(collection)
+
+    def status(self, collection: str) -> dict[str, Any]:
+        self._require_enabled()
+        return self.repository.status(self.get_collection(collection).collection_id)
+
+    async def index_path(self, collection: str, path: Path | str) -> dict[str, Any]:
+        self._require_enabled()
+        item = self.get_collection(collection)
+        started = time.perf_counter()
+        try:
+            root, documents, counts = discover_documents(
+                path,
+                ignore_patterns=self.settings.knowledge.ignore_patterns,
+                secret_patterns=self.settings.knowledge.secret_patterns,
+            )
+        except SourceSecurityError as exc:
+            raise OrchestrationError(
+                "SOURCE_SECURITY_ERROR",
+                str(exc),
+                {"path": str(path)},
+            ) from exc
+        await self._require_embedding_model()
+
+        known = self.repository.known_source_uris(item.collection_id)
+        seen = {document.path.as_posix() for document in documents}
+        deleted = self.repository.mark_sources_missing(item.collection_id, known - seen)
+        changed = 0
+        unchanged = 0
+        indexed = 0
+        chunks_created = 0
+        embedding_batches = 0
+        for document in documents:
+            if self.repository.source_hash(item.collection_id, document.path.as_posix()) == (
+                document.content_hash
+            ):
+                unchanged += 1
+                continue
+            chunks = chunk_text(
+                document.text,
+                target_chars=self.settings.knowledge.target_chunk_chars,
+                overlap_chars=self.settings.knowledge.chunk_overlap_chars,
+            )
+            if not chunks:
+                counts["files_skipped"] += 1
+                continue
+            embeddings: list[list[float]] = []
+            for batch in _batches(chunks, self.settings.knowledge.batch_size):
+                response = await self._embed([chunk.text for chunk in batch])
+                embeddings.extend(response["embeddings"])
+                embedding_dimension = response["dimension"]
+                embedding_batches += 1
+            self.repository.replace_document(
+                collection_id=item.collection_id,
+                source_root=root,
+                document=document,
+                chunks=chunks,
+                embeddings=embeddings,
+                embedding_model=self.settings.models.embedding,
+                embedding_dimension=embedding_dimension,
+            )
+            changed += 1
+            indexed += 1
+            chunks_created += len(chunks)
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        result = {
+            **counts,
+            "files_changed": changed,
+            "files_unchanged": unchanged,
+            "documents_indexed": indexed,
+            "chunks_created": chunks_created,
+            "embedding_batches": embedding_batches,
+            "documents_deleted": deleted,
+            "duration_ms": duration_ms,
+            "collection_id": item.collection_id,
+            "collection": item.name,
+        }
+        self.repository.record_operation(
+            collection_id=item.collection_id,
+            operation_type="index",
+            duration_ms=duration_ms,
+            metadata={key: value for key, value in result.items() if key not in {"collection"}},
+        )
+        logger.info(
+            "knowledge_index_complete",
+            extra={
+                "collection_id": item.collection_id,
+                "documents_indexed": indexed,
+                "chunks_created": chunks_created,
+                "embedding_batches": embedding_batches,
+                "duration_ms": duration_ms,
+            },
+        )
+        return result
+
+    async def search(
+        self,
+        collection: str,
+        query: str,
+        *,
+        top_k: int,
+        mode: SearchMode,
+    ) -> list[SearchResult]:
+        self._require_enabled()
+        item = self.get_collection(collection)
+        started = time.perf_counter()
+        if mode == "lexical":
+            results = self.repository.lexical_search(item.collection_id, query, top_k)
+        else:
+            await self._require_embedding_model()
+            embedding = (await self._embed([query]))["embeddings"][0]
+            if mode == "vector":
+                self._validate_query_embedding_dimension(item.collection_id, embedding)
+                results = self.repository.vector_search(
+                    item.collection_id,
+                    embedding,
+                    limit=top_k,
+                    candidate_limit=self.settings.knowledge.max_vector_candidates,
+                )
+            else:
+                self._validate_query_embedding_dimension(item.collection_id, embedding)
+                results = self.repository.hybrid_search(
+                    item.collection_id,
+                    query,
+                    embedding,
+                    limit=top_k,
+                    candidate_limit=self.settings.knowledge.max_vector_candidates,
+                )
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        self.repository.record_operation(
+            collection_id=item.collection_id,
+            operation_type="search",
+            duration_ms=duration_ms,
+            metadata={"mode": mode, "result_count": len(results), "top_k": top_k},
+        )
+        logger.info(
+            "knowledge_search_complete",
+            extra={
+                "collection_id": item.collection_id,
+                "retrieval_mode": mode,
+                "result_count": len(results),
+                "duration_ms": duration_ms,
+            },
+        )
+        return results
+
+    def _validate_query_embedding_dimension(
+        self,
+        collection_id: str,
+        query_embedding: list[float],
+    ) -> None:
+        dimension = self.repository.embedding_dimension(collection_id)
+        if dimension is not None and len(query_embedding) != dimension:
+            raise OrchestrationError(
+                "EMBEDDING_FAILED",
+                "Query embedding dimension does not match indexed collection embeddings.",
+                {
+                    "expected_dimension": dimension,
+                    "actual_dimension": len(query_embedding),
+                    "model": self.settings.models.embedding,
+                },
+            )
+
+    async def _require_embedding_model(self) -> None:
+        status = await self.embedding_status()
+        if not status["embedding_available"]:
+            raise OrchestrationError(
+                "EMBEDDING_MODEL_UNAVAILABLE",
+                "The configured local embedding model is not installed in Ollama.",
+                {"model": self.settings.models.embedding},
+            )
+
+    async def _embed(self, texts: list[str]) -> dict[str, Any]:
+        try:
+            response = await self.embedding_provider.embed(
+                ProviderEmbeddingRequest(model=self.settings.models.embedding, texts=texts)
+            )
+        except ProviderUnavailable as exc:
+            raise OrchestrationError("OLLAMA_UNAVAILABLE", str(exc)) from exc
+        except ProviderTimeout as exc:
+            raise OrchestrationError("INFERENCE_TIMEOUT", str(exc)) from exc
+        except (ProviderInferenceError, ProviderMalformedResponse) as exc:
+            raise OrchestrationError("EMBEDDING_FAILED", str(exc)) from exc
+        return {"embeddings": response.embeddings, "dimension": response.dimension}
+
+    def _require_enabled(self) -> None:
+        if not self.settings.knowledge.enabled:
+            raise OrchestrationError(
+                "KNOWLEDGE_DISABLED",
+                "Knowledge features are disabled by configuration.",
+            )
+
+
+def _batches(items: list[Any], size: int) -> list[list[Any]]:
+    return [items[index : index + size] for index in range(0, len(items), size)]

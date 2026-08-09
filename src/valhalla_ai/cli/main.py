@@ -9,14 +9,18 @@ import typer
 
 from valhalla_ai.api.schemas import ChatMessage, ChatRequest
 from valhalla_ai.config import Settings, load_settings
+from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.orchestration.router import DeterministicRouter
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
 from valhalla_ai.providers.litellm import LiteLLMProvider
 from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.storage.database import check_writable
+from valhalla_ai.storage.knowledge import KnowledgeRepository
 from valhalla_ai.storage.repository import BudgetRepository, TelemetryRepository
 
 app = typer.Typer(help="Valhalla AI Mesh local-first CLI.")
+knowledge_app = typer.Typer(help="Project-scoped local knowledge commands.")
+app.add_typer(knowledge_app, name="knowledge")
 
 
 async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProvider]:
@@ -30,6 +34,18 @@ async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProv
         )
     telemetry = TelemetryRepository(settings.storage.database_path, settings.storage.log_content)
     return OrchestrationService(settings, provider, telemetry, cloud_provider), provider
+
+
+async def _knowledge_service(settings: Settings) -> tuple[KnowledgeService, OllamaProvider]:
+    provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
+    repository = KnowledgeRepository(settings.storage.database_path)
+    return KnowledgeService(settings, repository, provider), provider
+
+
+def _new_knowledge_service(settings: Settings) -> tuple[KnowledgeService, OllamaProvider]:
+    provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
+    repository = KnowledgeRepository(settings.storage.database_path)
+    return KnowledgeService(settings, repository, provider), provider
 
 
 def _print_json(data: object) -> None:
@@ -279,6 +295,152 @@ def usage(
             )
 
 
+@knowledge_app.command("collections")
+def knowledge_collections(
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """List knowledge collections."""
+    settings = load_settings()
+    service, provider = _new_knowledge_service(settings)
+    try:
+        collections = service.list_collections()
+    finally:
+        asyncio.run(provider.close())
+    if as_json:
+        _print_json([item.__dict__ for item in collections])
+    else:
+        for item in collections:
+            typer.echo(f"{item.name}\t{item.collection_id}\t{item.description or ''}")
+
+
+@knowledge_app.command("create")
+def knowledge_create(
+    name: Annotated[str, typer.Argument(help="Collection name.")],
+    description: Annotated[str | None, typer.Option("--description")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Create or update a knowledge collection."""
+    settings = load_settings()
+    service, provider = _new_knowledge_service(settings)
+    try:
+        item = service.create_collection(name, description)
+    finally:
+        asyncio.run(provider.close())
+    if as_json:
+        _print_json(item.__dict__)
+    else:
+        typer.echo(f"{item.name}\t{item.collection_id}")
+
+
+@knowledge_app.command("index")
+def knowledge_index(
+    collection: Annotated[str, typer.Argument(help="Collection name or ID.")],
+    path: Annotated[str, typer.Argument(help="File or directory to index.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Index a local file or directory into a collection."""
+
+    async def run() -> int:
+        settings = load_settings()
+        service, provider = await _knowledge_service(settings)
+        try:
+            result = await service.index_path(collection, path)
+        except OrchestrationError as exc:
+            _print_json(
+                {"error": {"code": exc.code, "message": exc.message, "details": exc.details}}
+            )
+            return 1
+        finally:
+            await provider.close()
+        if as_json:
+            _print_json(result)
+        else:
+            typer.echo(
+                f"indexed={result['documents_indexed']} chunks={result['chunks_created']} "
+                f"skipped={result['files_skipped']} deleted={result['documents_deleted']}"
+            )
+        return 0
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@knowledge_app.command("status")
+def knowledge_status(
+    collection: Annotated[str, typer.Argument(help="Collection name or ID.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show collection status."""
+    settings = load_settings()
+    service, provider = _new_knowledge_service(settings)
+    try:
+        data = service.status(collection)
+    except OrchestrationError as exc:
+        _print_json({"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+        raise typer.Exit(1) from exc
+    finally:
+        asyncio.run(provider.close())
+    if as_json:
+        _print_json(data)
+    else:
+        typer.echo(f"{data['name']}: documents={data['documents']} chunks={data['chunks']}")
+        typer.echo(f"embedding_dimension: {data['embedding_dimension']}")
+
+
+@knowledge_app.command("search")
+def knowledge_search(
+    collection: Annotated[str, typer.Argument(help="Collection name or ID.")],
+    query: Annotated[str, typer.Argument(help="Search query.")],
+    mode: Annotated[str, typer.Option("--mode")] = "hybrid",
+    top_k: Annotated[int, typer.Option("--top-k", min=1, max=50)] = 5,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Search a knowledge collection."""
+
+    async def run() -> int:
+        settings = load_settings()
+        service, provider = await _knowledge_service(settings)
+        try:
+            results = await service.search(collection, query, top_k=top_k, mode=mode)
+        except OrchestrationError as exc:
+            _print_json(
+                {"error": {"code": exc.code, "message": exc.message, "details": exc.details}}
+            )
+            return 1
+        finally:
+            await provider.close()
+        if as_json:
+            _print_json([item.__dict__ for item in results])
+        else:
+            for item in results:
+                line = ""
+                if item.start_line is not None:
+                    line = f":{item.start_line}"
+                    if item.end_line and item.end_line != item.start_line:
+                        line = f"{line}-{item.end_line}"
+                typer.echo(f"{item.score:.3f}\t{item.method}\t{item.display_name}{line}")
+                typer.echo(item.text[:240].replace("\n", " "))
+        return 0
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@knowledge_app.command("delete")
+def knowledge_delete(
+    collection: Annotated[str, typer.Argument(help="Collection name or ID.")],
+) -> None:
+    """Delete a knowledge collection."""
+    settings = load_settings()
+    service, provider = _new_knowledge_service(settings)
+    try:
+        service.delete_collection(collection)
+    except OrchestrationError as exc:
+        _print_json({"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+        raise typer.Exit(1) from exc
+    finally:
+        asyncio.run(provider.close())
+    typer.echo(f"deleted: {collection}")
+
+
 @app.command()
 def doctor() -> None:
     """Run local environment diagnostics."""
@@ -309,6 +471,11 @@ def doctor() -> None:
                 ok = required in available
                 typer.echo(f"model {required}: {'ok' if ok else 'missing'}")
                 failures += 0 if ok else 1
+            embed_ok = settings.models.embedding in available
+            typer.echo(
+                f"knowledge embedding {settings.models.embedding}: "
+                f"{'ok' if embed_ok else 'missing'}"
+            )
         finally:
             await provider.close()
         if settings.profile == "offline" or not settings.cloud.enabled:

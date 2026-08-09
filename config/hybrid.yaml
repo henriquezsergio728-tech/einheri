@@ -11,6 +11,15 @@ ollama:
 models:
   lightweight: qwen3:4b-instruct
   general: qwen3:8b
+  embedding: qwen3-embedding:0.6b
+
+knowledge:
+  enabled: true
+  embedding_timeout_seconds: 120
+  target_chunk_chars: 1400
+  chunk_overlap_chars: 200
+  max_vector_candidates: 5000
+  batch_size: 16
 
 cloud:
   enabled: true

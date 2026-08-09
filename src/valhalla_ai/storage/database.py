@@ -92,6 +92,78 @@ CREATE TABLE IF NOT EXISTS cloud_budget_ledger (
 
 CREATE INDEX IF NOT EXISTS idx_cloud_budget_ledger_day
 ON cloud_budget_ledger(utc_day, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS knowledge_collections (
+  collection_id text PRIMARY KEY,
+  name text NOT NULL UNIQUE,
+  description text,
+  created_at text NOT NULL,
+  updated_at text NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_sources (
+  source_id text PRIMARY KEY,
+  collection_id text NOT NULL,
+  source_type text NOT NULL,
+  canonical_uri text NOT NULL,
+  display_name text NOT NULL,
+  content_hash text,
+  indexed_at text,
+  metadata_json text NOT NULL DEFAULT '{}',
+  missing integer NOT NULL DEFAULT 0,
+  FOREIGN KEY(collection_id) REFERENCES knowledge_collections(collection_id) ON DELETE CASCADE,
+  UNIQUE(collection_id, canonical_uri)
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_documents (
+  document_id text PRIMARY KEY,
+  source_id text NOT NULL,
+  collection_id text NOT NULL,
+  media_type text NOT NULL,
+  language text,
+  content_hash text NOT NULL,
+  size_bytes integer NOT NULL,
+  indexed_at text NOT NULL,
+  FOREIGN KEY(source_id) REFERENCES knowledge_sources(source_id) ON DELETE CASCADE,
+  FOREIGN KEY(collection_id) REFERENCES knowledge_collections(collection_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_documents_collection
+ON knowledge_documents(collection_id);
+
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+  chunk_id text PRIMARY KEY,
+  document_id text NOT NULL,
+  collection_id text NOT NULL,
+  source_id text NOT NULL,
+  ordinal integer NOT NULL,
+  text text NOT NULL,
+  text_hash text NOT NULL,
+  start_line integer,
+  end_line integer,
+  char_count integer NOT NULL,
+  embedding_model text NOT NULL,
+  embedding_dimension integer NOT NULL,
+  embedding_json text NOT NULL,
+  created_at text NOT NULL,
+  FOREIGN KEY(document_id) REFERENCES knowledge_documents(document_id) ON DELETE CASCADE,
+  FOREIGN KEY(collection_id) REFERENCES knowledge_collections(collection_id) ON DELETE CASCADE,
+  FOREIGN KEY(source_id) REFERENCES knowledge_sources(source_id) ON DELETE CASCADE,
+  UNIQUE(document_id, ordinal)
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_collection
+ON knowledge_chunks(collection_id);
+
+CREATE TABLE IF NOT EXISTS knowledge_operations (
+  operation_id text PRIMARY KEY,
+  collection_id text,
+  operation_type text NOT NULL,
+  created_at text NOT NULL,
+  duration_ms integer NOT NULL,
+  metadata_json text NOT NULL DEFAULT '{}',
+  FOREIGN KEY(collection_id) REFERENCES knowledge_collections(collection_id) ON DELETE SET NULL
+);
 """
 
 
@@ -108,6 +180,7 @@ def initialize(database_path: Path) -> None:
     with connect(database_path) as connection:
         connection.executescript(SCHEMA)
         _migrate(connection)
+        _initialize_fts(connection)
 
 
 def _migrate(connection: sqlite3.Connection) -> None:
@@ -121,6 +194,13 @@ def _migrate(connection: sqlite3.Connection) -> None:
     )
     _add_missing_columns(
         connection,
+        "knowledge_sources",
+        {
+            "missing": "integer NOT NULL DEFAULT 0",
+        },
+    )
+    _add_missing_columns(
+        connection,
         "ai_attempts",
         {
             "provider_reported_cost_usd": "real",
@@ -129,6 +209,18 @@ def _migrate(connection: sqlite3.Connection) -> None:
             "budget_signal": "text",
         },
     )
+
+
+def _initialize_fts(connection: sqlite3.Connection) -> None:
+    try:
+        connection.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_chunks_fts
+            USING fts5(chunk_id UNINDEXED, collection_id UNINDEXED, text)
+            """
+        )
+    except sqlite3.Error:
+        return
 
 
 def _add_missing_columns(

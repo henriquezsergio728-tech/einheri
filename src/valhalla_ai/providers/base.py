@@ -42,6 +42,19 @@ class ProviderChatResponse(BaseModel):
     raw: dict[str, Any] | None = None
 
 
+class ProviderEmbeddingRequest(BaseModel):
+    model: str
+    texts: list[str]
+
+
+class ProviderEmbeddingResponse(BaseModel):
+    model: str
+    embeddings: list[list[float]]
+    dimension: int
+    latency_ms: int
+    raw: dict[str, Any] | None = None
+
+
 class CloudProviderError(RuntimeError):
     code = "CLOUD_PROVIDER_ERROR"
 
@@ -121,3 +134,9 @@ class ChatProvider(Protocol):
     async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse: ...
 
     async def close(self) -> None: ...
+
+
+class EmbeddingProvider(Protocol):
+    async def embed(self, request: ProviderEmbeddingRequest) -> ProviderEmbeddingResponse: ...
+
+    async def list_models(self) -> list[ProviderModel]: ...

@@ -13,7 +13,11 @@ from valhalla_ai.providers.base import (
     ProviderReasoningOutputLeak,
     ProviderUnavailable,
 )
-from valhalla_ai.providers.ollama import OllamaProvider, normalize_chat_response
+from valhalla_ai.providers.ollama import (
+    OllamaProvider,
+    normalize_chat_response,
+    normalize_embed_response,
+)
 
 
 def test_normalizes_ollama_chat_response():
@@ -304,3 +308,25 @@ async def test_provider_does_not_add_qwen_directive_to_non_qwen_model():
         )
     )
     await provider.close()
+
+
+def test_normalizes_ollama_embed_response_batch():
+    response = normalize_embed_response(
+        {"model": "qwen3-embedding:0.6b", "embeddings": [[1, 2.0], [3, 4]]},
+        "qwen3-embedding:0.6b",
+        2,
+        7,
+    )
+    assert response.model == "qwen3-embedding:0.6b"
+    assert response.dimension == 2
+    assert response.embeddings == [[1.0, 2.0], [3.0, 4.0]]
+
+
+def test_rejects_inconsistent_embedding_dimensions():
+    with pytest.raises(ProviderMalformedResponse):
+        normalize_embed_response(
+            {"embeddings": [[1, 2], [3]]},
+            "qwen3-embedding:0.6b",
+            2,
+            7,
+        )

@@ -12,6 +12,8 @@ from valhalla_ai.orchestration.prompts import STRUCTURED_JSON_SYSTEM_PROMPT
 from valhalla_ai.providers.base import (
     ProviderChatRequest,
     ProviderChatResponse,
+    ProviderEmbeddingRequest,
+    ProviderEmbeddingResponse,
     ProviderEmptyResponse,
     ProviderHealth,
     ProviderInferenceError,
@@ -125,6 +127,33 @@ class OllamaProvider:
         latency_ms = int((time.perf_counter() - started) * 1000)
         return normalize_chat_response(body, request.model, latency_ms, think=request.think)
 
+    async def embed(self, request: ProviderEmbeddingRequest) -> ProviderEmbeddingResponse:
+        if not request.texts:
+            raise ProviderMalformedResponse("Embedding request must include at least one text")
+        started = time.perf_counter()
+        payload: dict[str, Any] = {
+            "model": request.model,
+            "input": request.texts,
+        }
+        try:
+            response = await self._client.post("/api/embed", json=payload)
+            response.raise_for_status()
+            body = response.json()
+        except (httpx.ConnectError, httpx.NetworkError) as exc:
+            raise ProviderUnavailable(
+                "Ollama is not reachable on the configured local URL"
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise ProviderTimeout("Timed out during local Ollama embedding") from exc
+        except httpx.HTTPStatusError as exc:
+            detail = exc.response.text[:300] if exc.response is not None else ""
+            raise ProviderInferenceError(f"Ollama embedding failed: {detail}") from exc
+        except json.JSONDecodeError as exc:
+            raise ProviderMalformedResponse("Ollama returned malformed embedding JSON") from exc
+
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        return normalize_embed_response(body, request.model, len(request.texts), latency_ms)
+
     async def structured_chat(
         self,
         request: ProviderChatRequest,
@@ -225,6 +254,42 @@ def normalize_chat_response(
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
         ),
+        latency_ms=latency_ms,
+        raw=body,
+    )
+
+
+def normalize_embed_response(
+    body: dict[str, Any],
+    requested_model: str,
+    expected_count: int,
+    latency_ms: int,
+) -> ProviderEmbeddingResponse:
+    raw_embeddings = body.get("embeddings")
+    if not isinstance(raw_embeddings, list):
+        raise ProviderMalformedResponse("Ollama embed response did not include embeddings")
+    if len(raw_embeddings) != expected_count:
+        raise ProviderMalformedResponse("Ollama embed response count did not match input count")
+    embeddings: list[list[float]] = []
+    dimension: int | None = None
+    for raw_embedding in raw_embeddings:
+        if not isinstance(raw_embedding, list) or not raw_embedding:
+            raise ProviderMalformedResponse("Ollama returned an empty embedding vector")
+        vector: list[float] = []
+        for value in raw_embedding:
+            if not isinstance(value, int | float):
+                raise ProviderMalformedResponse("Ollama embedding vector contained a non-number")
+            vector.append(float(value))
+        if dimension is None:
+            dimension = len(vector)
+        elif len(vector) != dimension:
+            raise ProviderMalformedResponse("Ollama embedding dimensions were inconsistent")
+        embeddings.append(vector)
+    model = body.get("model") if isinstance(body.get("model"), str) else requested_model
+    return ProviderEmbeddingResponse(
+        model=model,
+        embeddings=embeddings,
+        dimension=dimension or 0,
         latency_ms=latency_ms,
         raw=body,
     )

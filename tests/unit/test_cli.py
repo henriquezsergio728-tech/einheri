@@ -5,6 +5,7 @@ from typer.testing import CliRunner
 from valhalla_ai.api.schemas import ModelInfo, ModelsResponse
 from valhalla_ai.cli import main as cli_main
 from valhalla_ai.config import Settings
+from valhalla_ai.knowledge.models import Collection
 
 
 class CliFakeService:
@@ -42,3 +43,26 @@ def test_cli_models_exposes_instruct_lightweight_model(monkeypatch):
     assert result.exit_code == 0
     assert "local-fast\tollama\tqwen3:4b-instruct\tavailable" in result.output
     assert "local-general\tollama\tqwen3:8b\tavailable" in result.output
+
+
+class CliFakeKnowledgeService:
+    def list_collections(self):
+        return [
+            Collection(
+                collection_id="collection-1",
+                name="phase3",
+                description="local docs",
+                created_at="2026-08-08T00:00:00+00:00",
+                updated_at="2026-08-08T00:00:00+00:00",
+            )
+        ]
+
+
+def test_cli_knowledge_collections(monkeypatch):
+    def fake_knowledge_service(_settings: Settings):
+        return CliFakeKnowledgeService(), CliFakeProvider()
+
+    monkeypatch.setattr(cli_main, "_new_knowledge_service", fake_knowledge_service)
+    result = CliRunner().invoke(cli_main.app, ["knowledge", "collections"])
+    assert result.exit_code == 0
+    assert "phase3\tcollection-1\tlocal docs" in result.output

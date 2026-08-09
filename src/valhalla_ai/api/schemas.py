@@ -26,6 +26,11 @@ ErrorCode = Literal[
     "CLOUD_TIMEOUT",
     "CLOUD_PROVIDER_ERROR",
     "CLOUD_MODEL_UNAVAILABLE",
+    "KNOWLEDGE_DISABLED",
+    "COLLECTION_NOT_FOUND",
+    "SOURCE_SECURITY_ERROR",
+    "EMBEDDING_MODEL_UNAVAILABLE",
+    "EMBEDDING_FAILED",
     "INTERNAL_ERROR",
 ]
 
@@ -180,12 +185,19 @@ class CloudReady(BaseModel):
     gateway_reachable: bool | None = None
 
 
+class KnowledgeReady(BaseModel):
+    enabled: bool
+    embedding_model: str
+    embedding_available: bool
+
+
 class ReadyResponse(BaseModel):
     status: Literal["ready", "degraded", "not_ready"]
     profile: Literal["offline", "hybrid"]
     ollama: OllamaReady
     cloud: CloudReady
     database: DatabaseReady
+    knowledge: KnowledgeReady | None = None
 
 
 class ModelInfo(BaseModel):
@@ -222,3 +234,91 @@ class CloudPreviewResponse(BaseModel):
     messages: list[ChatMessage] = Field(default_factory=list)
     budget: dict[str, Any] = Field(default_factory=dict)
     reason: str | None = None
+
+
+class KnowledgeCollectionCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean:
+            raise ValueError("collection name cannot be blank")
+        return clean
+
+
+class KnowledgeCollectionResponse(BaseModel):
+    collection_id: str
+    name: str
+    description: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class KnowledgeCollectionListResponse(BaseModel):
+    collections: list[KnowledgeCollectionResponse]
+
+
+class KnowledgeIndexRequest(BaseModel):
+    path: str = Field(min_length=1)
+
+
+class KnowledgeIndexResponse(BaseModel):
+    collection_id: str
+    collection: str
+    files_discovered: int
+    files_skipped: int
+    binary_files_skipped: int
+    secret_files_skipped: int
+    files_changed: int
+    files_unchanged: int
+    documents_indexed: int
+    chunks_created: int
+    embedding_batches: int
+    documents_deleted: int
+    errors: int
+    duration_ms: int
+
+
+class KnowledgeStatusResponse(BaseModel):
+    collection_id: str
+    name: str
+    description: str | None = None
+    sources: int
+    documents: int
+    chunks: int
+    last_indexed_at: str | None = None
+    embedding_dimension: int | None = None
+
+
+KnowledgeSearchMode = Literal["lexical", "vector", "hybrid"]
+
+
+class KnowledgeSearchRequest(BaseModel):
+    collection: str = Field(min_length=1)
+    query: str = Field(min_length=1)
+    top_k: int = Field(default=5, ge=1, le=50)
+    mode: KnowledgeSearchMode = "hybrid"
+
+
+class KnowledgeSearchResult(BaseModel):
+    chunk_id: str
+    source_id: str
+    document_id: str
+    path: str
+    display_name: str
+    start_line: int | None = None
+    end_line: int | None = None
+    text: str
+    score: float
+    method: str
+
+
+class KnowledgeSearchResponse(BaseModel):
+    collection_id: str
+    collection: str
+    query: str
+    mode: KnowledgeSearchMode
+    results: list[KnowledgeSearchResult]

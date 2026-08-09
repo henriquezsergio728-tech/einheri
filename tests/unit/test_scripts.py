@@ -10,3 +10,5 @@ def test_pull_models_script_uses_instruct_lightweight_model():
     assert 'LIGHT_MODEL="${VALHALLA_AI_LIGHT_MODEL:-qwen3:4b}"' not in script
     assert 'ollama pull "${LIGHT_MODEL}"' in script
     assert 'GENERAL_MODEL="${VALHALLA_AI_GENERAL_MODEL:-qwen3:8b}"' in script
+    assert 'EMBED_MODEL="${VALHALLA_AI_EMBED_MODEL:-qwen3-embedding:0.6b}"' in script
+    assert 'ollama pull "${EMBED_MODEL}"' in script

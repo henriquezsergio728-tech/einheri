@@ -26,8 +26,9 @@ class OllamaConfig(BaseModel):
 class ModelConfig(BaseModel):
     lightweight: str = "qwen3:4b-instruct"
     general: str = "qwen3:8b"
+    embedding: str = "qwen3-embedding:0.6b"
 
-    @field_validator("lightweight", "general")
+    @field_validator("lightweight", "general", "embedding")
     @classmethod
     def local_model_name(cls, value: str) -> str:
         clean = value.strip()
@@ -184,6 +185,48 @@ class LimitsConfig(BaseModel):
     max_tokens_limit: int = Field(default=8192, ge=1)
 
 
+class KnowledgeConfig(BaseModel):
+    enabled: bool = True
+    embedding_timeout_seconds: float = Field(default=120, gt=0, le=600)
+    target_chunk_chars: int = Field(default=1400, ge=200, le=12000)
+    chunk_overlap_chars: int = Field(default=200, ge=0, le=4000)
+    max_vector_candidates: int = Field(default=5000, ge=1, le=100000)
+    batch_size: int = Field(default=16, ge=1, le=128)
+    ignore_patterns: list[str] = Field(
+        default_factory=lambda: [
+            ".git",
+            ".venv",
+            "node_modules",
+            "target",
+            "dist",
+            "build",
+            "__pycache__",
+            ".pytest_cache",
+            ".coverage",
+            "coverage",
+            "htmlcov",
+        ]
+    )
+    secret_patterns: list[str] = Field(
+        default_factory=lambda: [
+            ".env",
+            ".env.*",
+            "*.pem",
+            "*.key",
+            "*credentials*",
+            "*credential*",
+            "*secrets*",
+            "*secret*",
+        ]
+    )
+
+    @model_validator(mode="after")
+    def validate_chunking(self) -> KnowledgeConfig:
+        if self.chunk_overlap_chars >= self.target_chunk_chars:
+            raise ValueError("knowledge chunk overlap must be smaller than target chunk size")
+        return self
+
+
 class Settings(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8090, ge=1, le=65535)
@@ -198,6 +241,7 @@ class Settings(BaseModel):
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
+    knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
 
     @field_validator("profile")
     @classmethod
@@ -358,6 +402,8 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("models", {})["lightweight"] = value
     if value := env.get("VALHALLA_AI_GENERAL_MODEL"):
         merged.setdefault("models", {})["general"] = value
+    if value := env.get("VALHALLA_AI_EMBED_MODEL"):
+        merged.setdefault("models", {})["embedding"] = value
     if value := env.get("VALHALLA_AI_DATABASE_PATH"):
         merged.setdefault("storage", {})["database_path"] = value
     if value := env.get("VALHALLA_AI_CLOUD_ENABLED"):
@@ -411,6 +457,18 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("cloud", {})["pricing_ceiling"] = pricing
     if value := env.get("VALHALLA_AI_CLOUD_CONTENT_LOGGING"):
         merged.setdefault("privacy", {})["content_logging"] = _parse_scalar(value)
+    if value := env.get("VALHALLA_AI_KNOWLEDGE_ENABLED"):
+        merged.setdefault("knowledge", {})["enabled"] = _parse_scalar(value)
+    if value := env.get("VALHALLA_AI_EMBED_TIMEOUT"):
+        merged.setdefault("knowledge", {})["embedding_timeout_seconds"] = float(value)
+    if value := env.get("VALHALLA_AI_KNOWLEDGE_CHUNK_CHARS"):
+        merged.setdefault("knowledge", {})["target_chunk_chars"] = int(value)
+    if value := env.get("VALHALLA_AI_KNOWLEDGE_CHUNK_OVERLAP"):
+        merged.setdefault("knowledge", {})["chunk_overlap_chars"] = int(value)
+    if value := env.get("VALHALLA_AI_KNOWLEDGE_MAX_VECTOR_CANDIDATES"):
+        merged.setdefault("knowledge", {})["max_vector_candidates"] = int(value)
+    if value := env.get("VALHALLA_AI_KNOWLEDGE_BATCH_SIZE"):
+        merged.setdefault("knowledge", {})["batch_size"] = int(value)
     return merged
 
 

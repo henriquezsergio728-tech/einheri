@@ -7,6 +7,8 @@ from valhalla_ai.providers.base import (
     CloudProviderError,
     ProviderChatRequest,
     ProviderChatResponse,
+    ProviderEmbeddingRequest,
+    ProviderEmbeddingResponse,
     ProviderEmptyResponse,
     ProviderHealth,
     ProviderModel,
@@ -27,10 +29,15 @@ class FakeProvider:
         reasoning_leak: bool = False,
     ) -> None:
         self.reachable = reachable
-        self.model_names = models or ["qwen3:4b-instruct", "qwen3:8b"]
+        self.model_names = models or [
+            "qwen3:4b-instruct",
+            "qwen3:8b",
+            "qwen3-embedding:0.6b",
+        ]
         self.timeout = timeout
         self.empty = empty
         self.reasoning_leak = reasoning_leak
+        self.embedding_requests: list[ProviderEmbeddingRequest] = []
 
     async def health(self) -> ProviderHealth:
         if not self.reachable:
@@ -69,6 +76,18 @@ class FakeProvider:
             finish_reason="stop",
             usage=Usage(prompt_tokens=3, completion_tokens=4, total_tokens=7),
             latency_ms=12,
+        )
+
+    async def embed(self, request: ProviderEmbeddingRequest) -> ProviderEmbeddingResponse:
+        self.embedding_requests.append(request)
+        if not self.reachable:
+            raise ProviderUnavailable("offline")
+        embeddings = [_fake_embedding(text) for text in request.texts]
+        return ProviderEmbeddingResponse(
+            model=request.model,
+            embeddings=embeddings,
+            dimension=len(embeddings[0]) if embeddings else 0,
+            latency_ms=5,
         )
 
     async def close(self) -> None:
@@ -110,3 +129,13 @@ class FakeCloudProvider(FakeProvider):
                 "actual_cost_usd": None,
             }
         )
+
+
+def _fake_embedding(text: str) -> list[float]:
+    lowered = text.lower()
+    return [
+        float(lowered.count("ollama") + lowered.count("local") + 1),
+        float(lowered.count("budget") + lowered.count("spending") + 1),
+        float(lowered.count("secret") + lowered.count("privacy") + 1),
+        float(len(text) % 17 + 1),
+    ]

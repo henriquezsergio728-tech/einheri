@@ -51,6 +51,11 @@ async def ready(
     if settings.profile == "hybrid" and settings.cloud.enabled:
         cloud_health = await cloud_provider.health() if cloud_provider is not None else None
         cloud_ready = bool(cloud_health and cloud_health.reachable)
+    knowledge = {
+        "enabled": settings.knowledge.enabled,
+        "embedding_model": settings.models.embedding,
+        "embedding_available": settings.models.embedding in available,
+    }
     if not local_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     ready_status = "ready" if local_ready else "not_ready"
@@ -62,6 +67,7 @@ async def ready(
         ollama={"reachable": provider_health.reachable, "models": model_map},
         cloud={"enabled": settings.cloud.enabled, "gateway_reachable": cloud_ready},
         database={"writable": db_writable},
+        knowledge=knowledge,
     )
 
 

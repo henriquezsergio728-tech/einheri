@@ -23,11 +23,15 @@ from valhalla_ai.api.routes_health import (
 from valhalla_ai.api.routes_health import (
     router as health_router,
 )
+from valhalla_ai.api.routes_knowledge import get_knowledge_service_dependency
+from valhalla_ai.api.routes_knowledge import router as knowledge_router
 from valhalla_ai.config import SERVICE_NAME, get_settings
+from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.logging import configure_logging
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
 from valhalla_ai.providers.litellm import LiteLLMProvider
 from valhalla_ai.providers.ollama import OllamaProvider
+from valhalla_ai.storage.knowledge import KnowledgeRepository
 from valhalla_ai.storage.repository import TelemetryRepository
 
 
@@ -48,10 +52,16 @@ def create_app() -> FastAPI:
             settings.storage.database_path, settings.storage.log_content
         )
         service = OrchestrationService(settings, provider, telemetry, cloud_provider)
+        knowledge_service = KnowledgeService(
+            settings,
+            KnowledgeRepository(settings.storage.database_path),
+            provider,
+        )
         app.state.settings = settings
         app.state.provider = provider
         app.state.cloud_provider = cloud_provider
         app.state.service = service
+        app.state.knowledge_service = knowledge_service
         yield
         await provider.close()
         if cloud_provider is not None:
@@ -69,6 +79,11 @@ def create_test_app(settings, provider, cloud_provider=None) -> FastAPI:
     api.state.provider = provider
     api.state.cloud_provider = cloud_provider
     api.state.service = OrchestrationService(settings, provider, telemetry, cloud_provider)
+    api.state.knowledge_service = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
     _install_routes(api)
     return api
 
@@ -104,14 +119,19 @@ def _install_routes(api: FastAPI) -> None:
     async def _service(request: Request):
         return request.app.state.service
 
+    async def _knowledge_service(request: Request):
+        return request.app.state.knowledge_service
+
     api.dependency_overrides[get_settings_dependency] = _settings
     api.dependency_overrides[get_provider_dependency] = _provider
     api.dependency_overrides[get_cloud_provider_dependency] = _cloud_provider
     api.dependency_overrides[get_service_dependency] = _service
+    api.dependency_overrides[get_knowledge_service_dependency] = _knowledge_service
     api.add_exception_handler(OrchestrationError, orchestration_exception_handler)
     api.add_exception_handler(RequestValidationError, validation_exception_handler)
     api.include_router(health_router)
     api.include_router(chat_router)
+    api.include_router(knowledge_router)
 
     @api.get("/internal/ai/healthz")
     async def internal_healthz() -> dict[str, str]:

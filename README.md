@@ -1,6 +1,6 @@
 # Valhalla AI Mesh
 
-Valhalla AI Mesh is a local-first AI orchestration service. Phase 1 routes requests between two local Ollama models. Phase 2 adds an optional governed hybrid profile that can call paid cloud models through a local LiteLLM gateway.
+Valhalla AI Mesh is a local-first AI orchestration service. Phase 1 routes requests between two local Ollama models. Phase 2 adds an optional governed hybrid profile that can call paid cloud models through a local LiteLLM gateway. Phase 3A adds project-scoped local knowledge indexing and retrieval with local Ollama embeddings.
 
 The orchestrator, routing policy, logging, telemetry, and interfaces are the product. Ollama models are replaceable local providers.
 
@@ -17,20 +17,42 @@ FastAPI orchestrator
         +-- deterministic task classification
         +-- local model routing
         +-- Ollama provider abstraction
+        +-- local embedding provider
+        +-- project-scoped knowledge retrieval
         +-- response normalization
         +-- SQLite telemetry
         |
         v
 Ollama on localhost
   |-- qwen3:4b-instruct
-  `-- qwen3:8b
+  |-- qwen3:8b
+  `-- qwen3-embedding:0.6b
 ```
 
 ## Phase 1 Boundaries
 
 Implemented: local Ollama chat, deterministic routing, structured-output helper, FastAPI, CLI, SQLite telemetry, readiness checks, scripts, and offline mocked tests.
 
-Deferred: web search, RAG, vector databases, repository indexing, long-term memory, MCP, tool execution, shell/filesystem access, autonomous agents, Open WebUI, authentication, and multi-tenancy.
+Deferred: web search, chat-time RAG injection, external vector databases, long-term memory, MCP, tool execution, shell/filesystem access, autonomous agents, Open WebUI, authentication, and multi-tenancy.
+
+## Phase 3A Knowledge Foundation
+
+Knowledge collections are local project scopes such as `valhalla`, `fin-core`, or
+`personal-notes`. Phase 3A can index explicitly provided local files or directories into
+SQLite, embed chunks through Ollama `/api/embed`, and return retrieved evidence through API
+and CLI search. Retrieval results are not injected into `/v1/chat` yet; that is Phase 3B.
+
+The default embedding model is `qwen3-embedding:0.6b`, configurable with
+`VALHALLA_AI_EMBED_MODEL`. No cloud embedding provider exists in Phase 3A, and indexing or
+search never sends source text through LiteLLM.
+
+Source indexing has explicit local safety boundaries. Valhalla refuses unrestricted roots
+such as `/`, `~`, `/home`, and `/etc`; resolves paths canonically; skips symlinks that
+escape the requested source root; ignores generated/vendor/cache paths such as `.git`,
+`.venv`, `node_modules`, `target`, `dist`, `build`, `__pycache__`, and `.pytest_cache`; and
+excludes common secret candidates including `.env`, `.env.*`, `*.pem`, `*.key`, and
+credential/secret-named files. Document text and embedding vectors are not written to
+normal telemetry or logs.
 
 ## Phase 2 Hybrid Gateway
 
@@ -79,7 +101,7 @@ Sensitivity:
 
 The scanner detects high-confidence secrets including PEM private keys, recovery phrases, bearer tokens, JWT-like tokens, common API keys, GitHub tokens, secret-like environment assignments, authorization headers, and password-bearing database URLs. Critical findings block cloud. Credential findings are replaced with typed placeholders such as `[REDACTED_API_KEY_1]`. Broad PII detection is intentionally out of scope; ordinary emails, UUIDs, hashes, wallet addresses, and code literals are not treated as secrets by themselves.
 
-Budgets use SQLite UTC-day accounting. Defaults are a `$2.00` daily limit, `$0.25` per request, `$0.05` reservation for `cloud-fast`, and `$0.25` reservation for `cloud-expert`. If LiteLLM returns a reliable actual cost, the reservation is settled to actual cost and the remainder is released. If cost is unknown after a successful cloud call, Valhalla conservatively charges the reservation. It never invents provider prices.
+Budgets use SQLite UTC-day accounting. Defaults are a `$2.00` daily limit, `$0.25` per request, `$0.05` reservation for `cloud-fast`, and `$0.25` reservation for `cloud-expert`. LiteLLM-reported cost is telemetry by default and is not trusted for settlement unless `VALHALLA_AI_TRUST_LITELLM_REPORTED_COST=true` is explicitly configured. If trusted cost is unavailable after a successful cloud call, Valhalla conservatively charges the reservation. It never invents provider prices.
 
 ChatGPT subscriptions do not configure this service. Real cloud calls require a provider API key, provider billing, physical model names, and an internal LiteLLM master key. Paid validation can incur charges and must be explicitly enabled with `VALHALLA_AI_RUN_PAID_TESTS=1`.
 
@@ -129,12 +151,16 @@ This pulls:
 ```bash
 ollama pull qwen3:4b-instruct
 ollama pull qwen3:8b
+ollama pull qwen3-embedding:0.6b
 ```
 
 Override names when needed:
 
 ```bash
-VALHALLA_AI_LIGHT_MODEL=qwen3:4b-instruct VALHALLA_AI_GENERAL_MODEL=qwen3:8b make ai-pull-models
+VALHALLA_AI_LIGHT_MODEL=qwen3:4b-instruct \
+VALHALLA_AI_GENERAL_MODEL=qwen3:8b \
+VALHALLA_AI_EMBED_MODEL=qwen3-embedding:0.6b \
+make ai-pull-models
 ```
 
 After readiness and chat validation pass with `qwen3:4b-instruct`, remove the old
@@ -224,6 +250,12 @@ uv run val-ai budget
 uv run val-ai usage --days 7
 uv run val-ai history --limit 20
 uv run val-ai doctor
+uv run val-ai knowledge collections
+uv run val-ai knowledge create valhalla
+uv run val-ai knowledge index valhalla ~/Valhalla
+uv run val-ai knowledge status valhalla
+uv run val-ai knowledge search valhalla "How does local inference work?"
+uv run val-ai knowledge delete valhalla
 ```
 
 From the repository root:
@@ -231,6 +263,7 @@ From the repository root:
 ```bash
 ./val ai status
 ./val ai ask "Explain CAP theorem"
+./val ai knowledge search valhalla "How does local inference work?"
 ```
 
 The CLI uses shared orchestration services directly, so routing logic is not duplicated.
@@ -257,6 +290,7 @@ VALHALLA_AI_PROFILE
 VALHALLA_AI_OLLAMA_URL
 VALHALLA_AI_LIGHT_MODEL
 VALHALLA_AI_GENERAL_MODEL
+VALHALLA_AI_EMBED_MODEL
 VALHALLA_AI_DATABASE_PATH
 VALHALLA_AI_REQUEST_TIMEOUT
 VALHALLA_AI_LOG_LEVEL
@@ -280,6 +314,12 @@ VALHALLA_AI_CLOUD_AUTO_THRESHOLD
 VALHALLA_AI_CLOUD_TIMEOUT
 VALHALLA_AI_CLOUD_CONTENT_LOGGING
 VALHALLA_AI_TRUST_LITELLM_REPORTED_COST
+VALHALLA_AI_KNOWLEDGE_ENABLED
+VALHALLA_AI_EMBED_TIMEOUT
+VALHALLA_AI_KNOWLEDGE_CHUNK_CHARS
+VALHALLA_AI_KNOWLEDGE_CHUNK_OVERLAP
+VALHALLA_AI_KNOWLEDGE_MAX_VECTOR_CANDIDATES
+VALHALLA_AI_KNOWLEDGE_BATCH_SIZE
 ```
 
 ## Cloud Budgets
@@ -424,9 +464,11 @@ The smoke test validates local API health, hybrid readiness, cloud preview, loca
 
 Prompt and response content remain unlogged by default. Cloud content logging requires a separate explicit opt-in and should remain disabled for normal operation. Valhalla records finding types and counts, not original secret values. LiteLLM/OpenAI keys are not stored in SQLite.
 
-## Deferred Phase 3
+## Deferred Phase 3B+
 
-Project-scoped local knowledge retrieval, RAG, embeddings, vector databases, repository indexing, long-term memory, browser UI, multiple paid providers, streaming, and provider-side tools remain deferred.
+Chat-time RAG injection, final chat UI, MCP/tools, autonomous agents, browser/web crawling,
+PDF OCR, image ingestion, external vector databases, long-term memory, multiple paid
+providers, streaming, and provider-side tools remain deferred.
 
 ## Routing Rules
 
@@ -523,6 +565,8 @@ Container cannot reach host Ollama:
 
 Set `VALHALLA_AI_OLLAMA_URL` to the host address reachable from the container. Do not assume container `127.0.0.1` is host Ollama.
 
-## Deferred Phase 2 Functionality
+## Deferred Later Functionality
 
-Phase 2 can consider RAG, tool execution, MCP, remote-provider policy, richer observability, and UI integration. None of those surfaces are reachable through Phase 1 code.
+Phase 3B can inject retrieved knowledge into local chat with explicit citations. Later phases can
+add the final chat UI, MCP/tools, autonomous agents, richer observability, and additional governed
+providers. Phase 3A does not expose those surfaces.
