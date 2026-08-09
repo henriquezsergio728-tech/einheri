@@ -25,6 +25,11 @@ from valhalla_ai.api.routes_health import (
 )
 from valhalla_ai.api.routes_knowledge import get_knowledge_service_dependency
 from valhalla_ai.api.routes_knowledge import router as knowledge_router
+from valhalla_ai.api.routes_workspaces import (
+    get_workspace_knowledge_dependency,
+    get_workspace_settings_dependency,
+)
+from valhalla_ai.api.routes_workspaces import router as workspace_router
 from valhalla_ai.config import SERVICE_NAME, get_settings
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.logging import configure_logging
@@ -140,11 +145,14 @@ def _install_routes(api: FastAPI) -> None:
     api.dependency_overrides[get_cloud_provider_dependency] = _cloud_provider
     api.dependency_overrides[get_service_dependency] = _service
     api.dependency_overrides[get_knowledge_service_dependency] = _knowledge_service
+    api.dependency_overrides[get_workspace_settings_dependency] = _settings
+    api.dependency_overrides[get_workspace_knowledge_dependency] = _knowledge_service
     api.add_exception_handler(OrchestrationError, orchestration_exception_handler)
     api.add_exception_handler(RequestValidationError, validation_exception_handler)
     api.include_router(health_router)
     api.include_router(chat_router)
     api.include_router(knowledge_router)
+    api.include_router(workspace_router)
 
     @api.get("/internal/ai/healthz")
     async def internal_healthz() -> dict[str, str]:

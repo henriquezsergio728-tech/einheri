@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import platform
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -17,10 +22,13 @@ from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.storage.database import check_writable
 from valhalla_ai.storage.knowledge import KnowledgeRepository
 from valhalla_ai.storage.repository import BudgetRepository, TelemetryRepository
+from valhalla_ai.storage.workspace import Workspace, WorkspaceRepository
 
 app = typer.Typer(help="Valhalla AI Mesh local-first CLI.")
 knowledge_app = typer.Typer(help="Project-scoped local knowledge commands.")
+workspace_app = typer.Typer(help="Workspace registration commands.")
 app.add_typer(knowledge_app, name="knowledge")
+app.add_typer(workspace_app, name="workspace")
 
 
 async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProvider]:
@@ -60,8 +68,149 @@ def _print_json(data: object) -> None:
     typer.echo(json.dumps(data, indent=2, default=str))
 
 
+def _workspace_repo(settings: Settings) -> WorkspaceRepository:
+    return WorkspaceRepository(settings.storage.database_path)
+
+
+def _invocation_cwd(explicit: str | None = None) -> Path:
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    if value := os.environ.get("VALHALLA_AI_INVOKE_CWD"):
+        return Path(value).expanduser().resolve()
+    return Path.cwd().resolve()
+
+
+def _git_root(path: Path) -> Path:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return path
+    clean = result.stdout.strip()
+    return Path(clean).resolve() if clean else path
+
+
+def _workspace_root(path: str | None = None) -> Path:
+    return _git_root(_invocation_cwd(path))
+
+
+def _workspace_name(root: Path, explicit: str | None = None) -> str:
+    return (explicit or root.name).strip()
+
+
+def _collection_name(name: str) -> str:
+    return name
+
+
+def _resolve_workspace(settings: Settings, path: str | None = None) -> Workspace | None:
+    repo = _workspace_repo(settings)
+    repo.mark_stale_running_interrupted()
+    return repo.resolve(_invocation_cwd(path))
+
+
+def _progress_printer() -> Callable[[dict], None]:
+    last = {"printed": 0.0}
+
+    def emit(event: dict) -> None:
+        now = time.monotonic()
+        kind = event.get("event")
+        if kind == "scan_started":
+            typer.echo("Scanning workspace...", err=True)
+            return
+        if kind == "scan_completed":
+            typer.echo(f"Files discovered: {event.get('files_discovered', 0)}", err=True)
+            skipped = event.get("files_skipped", 0)
+            if skipped:
+                typer.echo(f"Files skipped: {skipped}", err=True)
+            return
+        if kind == "file_processed" and now - last["printed"] >= 2:
+            last["printed"] = now
+            typer.echo(
+                "Processed: "
+                f"{event.get('files_processed', 0)} / {event.get('files_discovered', 0)} "
+                f"unchanged={event.get('files_unchanged', 0)} "
+                f"changed={event.get('files_changed', 0)} "
+                f"chunks={event.get('chunks_created', 0)} "
+                f"embedding_batches={event.get('embedding_batches', 0)}",
+                err=True,
+            )
+            return
+        if kind == "index_completed":
+            typer.echo(
+                "Index complete: "
+                f"processed={event.get('files_processed', 0)} "
+                f"unchanged={event.get('files_unchanged', 0)} "
+                f"changed={event.get('files_changed', 0)} "
+                f"chunks={event.get('chunks_created', 0)} "
+                f"embedding_batches={event.get('embedding_batches', 0)}",
+                err=True,
+            )
+
+    return emit
+
+
+async def _run_workspace_index(
+    settings: Settings,
+    workspace: Workspace,
+    *,
+    show_progress: bool,
+) -> tuple[dict, str]:
+    repo = _workspace_repo(settings)
+    run = repo.start_run(workspace.workspace_id)
+    service, provider = await _knowledge_service(settings)
+    terminal_progress = _progress_printer() if show_progress else None
+
+    def progress(event: dict) -> None:
+        if terminal_progress is not None:
+            terminal_progress(event)
+        if event.get("event") in {"scan_completed", "file_processed", "index_completed"}:
+            repo.update_run(
+                run.run_id,
+                files_discovered=int(event.get("files_discovered", 0)),
+                files_processed=int(event.get("files_processed", 0)),
+                files_unchanged=int(event.get("files_unchanged", 0)),
+                files_changed=int(event.get("files_changed", 0)),
+                files_skipped=int(event.get("files_skipped", 0)),
+                documents_indexed=int(event.get("documents_indexed", 0)),
+                documents_deleted=int(event.get("documents_deleted", 0)),
+                chunks_created=int(event.get("chunks_created", 0)),
+                embedding_batches=int(event.get("embedding_batches", 0)),
+            )
+
+    try:
+        result = await service.index_path(
+            workspace.collection_id,
+            workspace.canonical_root,
+            progress_callback=progress,
+        )
+        repo.finish_run(run.run_id, status="completed", result=result)
+        return result, "completed"
+    except KeyboardInterrupt:
+        repo.finish_run(
+            run.run_id,
+            status="interrupted",
+            error_code="INTERRUPTED",
+            error_summary="Indexing interrupted by user.",
+        )
+        raise
+    except OrchestrationError as exc:
+        repo.finish_run(
+            run.run_id,
+            status="failed",
+            error_code=exc.code,
+            error_summary=exc.message,
+        )
+        raise
+    finally:
+        await provider.close()
+
+
 @app.command()
-def status() -> None:
+def status(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
     """Show local service dependency status."""
 
     async def run() -> int:
@@ -70,6 +219,21 @@ def status() -> None:
         try:
             health = await provider.health()
             models = await service.models()
+            workspace = _resolve_workspace(settings)
+            workspace_status = (
+                _workspace_repo(settings).status(workspace.workspace_id) if workspace else None
+            )
+            if as_json:
+                _print_json(
+                    {
+                        "service": "valhalla-ai",
+                        "profile": settings.profile,
+                        "ollama": {"reachable": health.reachable},
+                        "models": [model.model_dump() for model in models.models],
+                        "workspace": workspace_status,
+                    }
+                )
+                return 0 if health.reachable else 1
             typer.echo("service: valhalla-ai")
             typer.echo(f"profile: {settings.profile}")
             typer.echo(f"ollama: {'reachable' if health.reachable else 'unreachable'}")
@@ -79,6 +243,22 @@ def status() -> None:
                     f"{model.alias}: {model.model} "
                     f"({'available' if model.available else 'missing'})"
                 )
+            if workspace_status:
+                ws = workspace_status["workspace"]
+                knowledge = workspace_status["knowledge"]
+                last_run = workspace_status["last_run"]
+                typer.echo("workspace:")
+                typer.echo(f"  {ws['name']}")
+                typer.echo(f"  {ws['canonical_root']}")
+                typer.echo("knowledge:")
+                typer.echo(f"  documents: {knowledge['documents']}")
+                typer.echo(f"  chunks: {knowledge['chunks']}")
+                typer.echo(f"  last run: {last_run['status'] if last_run else 'never'}")
+                typer.echo(f"  last completed: {workspace_status['last_indexed_at'] or 'never'}")
+                if last_run and last_run["status"] != "completed":
+                    typer.echo("Index is incomplete. Run `./val ai index` to reconcile.")
+            else:
+                typer.echo("workspace: unregistered")
             return 0 if health.reachable else 1
         finally:
             await provider.close()
@@ -125,6 +305,7 @@ def ask(
     allow_cloud: Annotated[bool, typer.Option("--allow-cloud")] = False,
     allow_knowledge_cloud: Annotated[bool, typer.Option("--allow-knowledge-cloud")] = False,
     knowledge: Annotated[list[str] | None, typer.Option("--knowledge")] = None,
+    no_knowledge: Annotated[bool, typer.Option("--no-knowledge")] = False,
     knowledge_mode: Annotated[str, typer.Option("--knowledge-mode")] = "hybrid",
     knowledge_top_k: Annotated[int | None, typer.Option("--knowledge-top-k")] = None,
     sensitivity: Annotated[str, typer.Option("--sensitivity")] = "private",
@@ -139,13 +320,20 @@ def ask(
         settings = load_settings()
         service, provider = await _service(settings)
         try:
+            if no_knowledge and knowledge:
+                typer.echo("--no-knowledge cannot be combined with --knowledge", err=True)
+                return 2
+            workspace = None if knowledge or no_knowledge else _resolve_workspace(settings)
+            selected_knowledge = knowledge
+            if workspace is not None:
+                selected_knowledge = [workspace.collection_id]
             knowledge_request = (
                 KnowledgeRequest(
-                    collections=knowledge,
+                    collections=selected_knowledge,
                     mode=knowledge_mode,
                     top_k=knowledge_top_k,
                 )
-                if knowledge
+                if selected_knowledge and not no_knowledge
                 else None
             )
             response = await service.chat(
@@ -181,6 +369,18 @@ def ask(
         if as_json:
             _print_json(response.model_dump())
         else:
+            should_hint_init = (
+                response.knowledge.used is False
+                and not knowledge
+                and not no_knowledge
+                and _resolve_workspace(load_settings()) is None
+            )
+            if should_hint_init:
+                typer.echo(
+                    "Project knowledge is not initialized for this directory. "
+                    "Run `./val ai init` to enable it.",
+                    err=True,
+                )
             typer.echo(f"provider: {response.provider} alias: {response.model_alias}", err=True)
             if response.knowledge.used:
                 typer.echo(
@@ -198,6 +398,116 @@ def ask(
                 elif charged is not None:
                     typer.echo(f"cloud charged reservation: ${charged:.6f}", err=True)
             typer.echo(response.content)
+        return 0
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@app.command()
+def init(
+    path: Annotated[str | None, typer.Argument(help="Workspace path.")] = None,
+    name: Annotated[str | None, typer.Option("--name")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Register the current workspace and run its first local knowledge index."""
+
+    async def run() -> int:
+        settings = load_settings()
+        root = _workspace_root(path)
+        workspace_name = _workspace_name(root, name)
+        repo = _workspace_repo(settings)
+        knowledge_service, provider = _new_knowledge_service(settings)
+        try:
+            collection = knowledge_service.create_collection(_collection_name(workspace_name))
+            workspace = repo.create_workspace(
+                name=workspace_name,
+                canonical_root=root,
+                collection_id=collection.collection_id,
+            )
+        except Exception as exc:
+            typer.echo(f"workspace init failed: {exc}", err=True)
+            return 1
+        finally:
+            await provider.close()
+        try:
+            result, status_value = await _run_workspace_index(
+                settings,
+                workspace,
+                show_progress=not as_json,
+            )
+        except KeyboardInterrupt:
+            typer.echo("Workspace registered. Initial index interrupted.", err=True)
+            typer.echo("Run `./val ai index` to continue.", err=True)
+            return 130
+        except OrchestrationError as exc:
+            _print_json(
+                {"error": {"code": exc.code, "message": exc.message, "details": exc.details}}
+            )
+            return 1
+        data = {
+            "workspace": repo.status(workspace.workspace_id)["workspace"],
+            "index": result,
+            "status": status_value,
+        }
+        if as_json:
+            _print_json(data)
+        else:
+            typer.echo(f"workspace: {workspace.name}")
+            typer.echo(f"root: {workspace.canonical_root}")
+            typer.echo(
+                f"indexed={result['documents_indexed']} unchanged={result['files_unchanged']} "
+                f"chunks={result['chunks_created']} embedding_batches={result['embedding_batches']}"
+            )
+        return 0
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@app.command()
+def index(
+    workspace_name: Annotated[str | None, typer.Option("--workspace")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Reindex the current registered workspace."""
+
+    async def run() -> int:
+        settings = load_settings()
+        repo = _workspace_repo(settings)
+        try:
+            workspace = (
+                repo.get_workspace(workspace_name)
+                if workspace_name
+                else _resolve_workspace(settings)
+            )
+        except KeyError:
+            typer.echo("workspace not found", err=True)
+            return 1
+        if workspace is None:
+            typer.echo("No workspace is initialized for this directory.", err=True)
+            typer.echo("Run `./val ai init` to enable project knowledge.", err=True)
+            return 1
+        try:
+            result, status_value = await _run_workspace_index(
+                settings,
+                workspace,
+                show_progress=not as_json,
+            )
+        except KeyboardInterrupt:
+            typer.echo("Index interrupted. Run `./val ai index` to continue.", err=True)
+            return 130
+        except OrchestrationError as exc:
+            _print_json(
+                {"error": {"code": exc.code, "message": exc.message, "details": exc.details}}
+            )
+            return 1
+        if as_json:
+            _print_json({"workspace": workspace.__dict__, "index": result, "status": status_value})
+        else:
+            typer.echo(
+                f"indexed={result['documents_indexed']} unchanged={result['files_unchanged']} "
+                f"deleted={result['documents_deleted']} chunks={result['chunks_created']} "
+                f"embedding_batches={result['embedding_batches']}"
+            )
         return 0
 
     raise typer.Exit(asyncio.run(run()))
@@ -348,6 +658,79 @@ def usage(
             )
 
 
+@workspace_app.command("list")
+def workspace_list(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """List registered workspaces."""
+    settings = load_settings()
+    repo = _workspace_repo(settings)
+    items = repo.list_workspaces()
+    if as_json:
+        _print_json([item.__dict__ for item in items])
+    else:
+        for item in items:
+            typer.echo(f"{item.name}\t{item.canonical_root}\t{item.collection_id}")
+
+
+@workspace_app.command("current")
+def workspace_current(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """Show the workspace resolved from the current invocation directory."""
+    settings = load_settings()
+    item = _resolve_workspace(settings)
+    if item is None:
+        if as_json:
+            _print_json({"workspace": None})
+        else:
+            typer.echo("No workspace is initialized for this directory.")
+        raise typer.Exit(1)
+    data = _workspace_repo(settings).status(item.workspace_id)
+    if as_json:
+        _print_json(data)
+    else:
+        typer.echo(f"{item.name}\t{item.canonical_root}")
+
+
+@workspace_app.command("show")
+def workspace_show(
+    workspace: Annotated[str, typer.Argument(help="Workspace name, ID, or root.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show workspace status."""
+    settings = load_settings()
+    repo = _workspace_repo(settings)
+    try:
+        data = repo.status(workspace)
+    except KeyError as exc:
+        typer.echo("workspace not found", err=True)
+        raise typer.Exit(1) from exc
+    if as_json:
+        _print_json(data)
+    else:
+        ws = data["workspace"]
+        knowledge = data["knowledge"]
+        last_run = data["last_run"]
+        typer.echo(f"workspace: {ws['name']}")
+        typer.echo(f"root: {ws['canonical_root']}")
+        typer.echo(f"documents: {knowledge['documents']}")
+        typer.echo(f"chunks: {knowledge['chunks']}")
+        typer.echo(f"last run: {last_run['status'] if last_run else 'never'}")
+
+
+@workspace_app.command("remove")
+def workspace_remove(
+    workspace: Annotated[str, typer.Argument(help="Workspace name, ID, or root.")],
+    delete_knowledge: Annotated[bool, typer.Option("--delete-knowledge")] = False,
+) -> None:
+    """Remove a workspace registration. Source files are never removed."""
+    settings = load_settings()
+    repo = _workspace_repo(settings)
+    try:
+        removed = repo.remove_workspace(workspace, delete_knowledge=delete_knowledge)
+    except KeyError as exc:
+        typer.echo("workspace not found", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"removed: {removed.name}")
+
+
 @knowledge_app.command("collections")
 def knowledge_collections(
     as_json: Annotated[bool, typer.Option("--json")] = False,
@@ -475,6 +858,33 @@ def knowledge_search(
         return 0
 
     raise typer.Exit(asyncio.run(run()))
+
+
+@knowledge_app.command("source-status")
+def knowledge_source_status(
+    collection: Annotated[str, typer.Argument(help="Collection name or ID.")],
+    path: Annotated[str, typer.Argument(help="Source file path.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show whether a source file is indexed in a collection."""
+    settings = load_settings()
+    service, provider = _new_knowledge_service(settings)
+    try:
+        data = service.source_status(collection, path)
+    except OrchestrationError as exc:
+        _print_json({"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
+        raise typer.Exit(1) from exc
+    finally:
+        asyncio.run(provider.close())
+    if as_json:
+        _print_json(data)
+    else:
+        typer.echo(f"indexed: {data['indexed']}")
+        typer.echo(f"path: {data['path']}")
+        if data["indexed"]:
+            typer.echo(f"display_name: {data['display_name']}")
+            typer.echo(f"chunks: {data['chunks']}")
+            typer.echo(f"missing: {data['missing']}")
 
 
 @knowledge_app.command("delete")

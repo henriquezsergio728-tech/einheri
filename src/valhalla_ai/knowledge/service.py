@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -78,10 +79,22 @@ class KnowledgeService:
         self._require_enabled()
         return self.repository.status(self.get_collection(collection).collection_id)
 
-    async def index_path(self, collection: str, path: Path | str) -> dict[str, Any]:
+    def source_status(self, collection: str, path: Path | str) -> dict[str, Any]:
+        self._require_enabled()
+        item = self.get_collection(collection)
+        return self.repository.source_status(item.collection_id, Path(path))
+
+    async def index_path(
+        self,
+        collection: str,
+        path: Path | str,
+        *,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         self._require_enabled()
         item = self.get_collection(collection)
         started = time.perf_counter()
+        _emit(progress_callback, {"event": "scan_started", "collection": item.name})
         try:
             root, documents, counts = discover_documents(
                 path,
@@ -94,6 +107,17 @@ class KnowledgeService:
                 str(exc),
                 {"path": str(path)},
             ) from exc
+        _emit(
+            progress_callback,
+            {
+                "event": "scan_completed",
+                "collection": item.name,
+                "files_discovered": counts["files_discovered"],
+                "files_skipped": counts["files_skipped"],
+                "binary_files_skipped": counts["binary_files_skipped"],
+                "secret_files_skipped": counts["secret_files_skipped"],
+            },
+        )
         await self._require_embedding_model()
 
         known = self.repository.known_source_uris(item.collection_id)
@@ -104,11 +128,23 @@ class KnowledgeService:
         indexed = 0
         chunks_created = 0
         embedding_batches = 0
-        for document in documents:
+        for index, document in enumerate(documents, start=1):
             if self.repository.source_hash(item.collection_id, document.path.as_posix()) == (
                 document.content_hash
             ):
                 unchanged += 1
+                _emit(
+                    progress_callback,
+                    {
+                        "event": "file_processed",
+                        "files_processed": index,
+                        "files_discovered": len(documents),
+                        "files_unchanged": unchanged,
+                        "files_changed": changed,
+                        "chunks_created": chunks_created,
+                        "embedding_batches": embedding_batches,
+                    },
+                )
                 continue
             chunks = chunk_text(
                 document.text,
@@ -117,6 +153,19 @@ class KnowledgeService:
             )
             if not chunks:
                 counts["files_skipped"] += 1
+                _emit(
+                    progress_callback,
+                    {
+                        "event": "file_processed",
+                        "files_processed": index,
+                        "files_discovered": len(documents),
+                        "files_unchanged": unchanged,
+                        "files_changed": changed,
+                        "files_skipped": counts["files_skipped"],
+                        "chunks_created": chunks_created,
+                        "embedding_batches": embedding_batches,
+                    },
+                )
                 continue
             embeddings: list[list[float]] = []
             for batch in _batches(chunks, self.settings.knowledge.batch_size):
@@ -136,9 +185,23 @@ class KnowledgeService:
             changed += 1
             indexed += 1
             chunks_created += len(chunks)
+            _emit(
+                progress_callback,
+                {
+                    "event": "file_processed",
+                    "files_processed": index,
+                    "files_discovered": len(documents),
+                    "files_unchanged": unchanged,
+                    "files_changed": changed,
+                    "documents_indexed": indexed,
+                    "chunks_created": chunks_created,
+                    "embedding_batches": embedding_batches,
+                },
+            )
         duration_ms = int((time.perf_counter() - started) * 1000)
         result = {
             **counts,
+            "files_processed": len(documents),
             "files_changed": changed,
             "files_unchanged": unchanged,
             "documents_indexed": indexed,
@@ -165,6 +228,7 @@ class KnowledgeService:
                 "duration_ms": duration_ms,
             },
         )
+        _emit(progress_callback, {"event": "index_completed", **result})
         return result
 
     async def search(
@@ -267,3 +331,8 @@ class KnowledgeService:
 
 def _batches(items: list[Any], size: int) -> list[list[Any]]:
     return [items[index : index + size] for index in range(0, len(items), size)]
+
+
+def _emit(callback: Callable[[dict[str, Any]], None] | None, event: dict[str, Any]) -> None:
+    if callback is not None:
+        callback(event)

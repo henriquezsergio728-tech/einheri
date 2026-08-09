@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from tests.fixtures.fakes import FakeProvider
+from valhalla_ai.api.schemas import (
+    ChatResponse,
+    CloudInfo,
+    RoutingInfo,
+    Timing,
+    Usage,
+)
+from valhalla_ai.cli import main as cli_main
+from valhalla_ai.config import Settings
+from valhalla_ai.knowledge.service import KnowledgeService
+from valhalla_ai.storage.knowledge import KnowledgeRepository
+from valhalla_ai.storage.workspace import WorkspaceRepository
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(
+        storage={"database_path": tmp_path / "ai.db"},
+        knowledge={"target_chunk_chars": 220, "chunk_overlap_chars": 20},
+    )
+
+
+def _collection(settings: Settings, name: str):
+    return KnowledgeRepository(settings.storage.database_path).create_collection(name)
+
+
+def test_workspace_storage_resolution_and_run_state(tmp_path):
+    settings = _settings(tmp_path)
+    repo = WorkspaceRepository(settings.storage.database_path)
+    parent = tmp_path / "Projects"
+    child = parent / "fin-core"
+    sibling = parent / "fin-core-tools"
+    child_src = child / "src"
+    for path in (child_src, sibling):
+        path.mkdir(parents=True)
+    parent_collection = _collection(settings, "projects")
+    child_collection = _collection(settings, "fin-core")
+    parent_ws = repo.create_workspace(
+        name="projects",
+        canonical_root=parent,
+        collection_id=parent_collection.collection_id,
+    )
+    child_ws = repo.create_workspace(
+        name="fin-core",
+        canonical_root=child,
+        collection_id=child_collection.collection_id,
+    )
+
+    assert repo.resolve(parent).workspace_id == parent_ws.workspace_id
+    assert repo.resolve(child_src).workspace_id == child_ws.workspace_id
+    assert repo.resolve(sibling).workspace_id == parent_ws.workspace_id
+    assert repo.resolve(tmp_path / "Projects2") is None
+
+    run = repo.start_run(child_ws.workspace_id)
+    repo.finish_run(
+        run.run_id,
+        status="completed",
+        result={
+            "files_discovered": 2,
+            "files_processed": 2,
+            "files_unchanged": 1,
+            "documents_indexed": 1,
+            "chunks_created": 1,
+            "embedding_batches": 1,
+        },
+    )
+    status = repo.status(child_ws.workspace_id)
+    assert status["last_run"]["status"] == "completed"
+    assert status["last_completed_index_run_id"] == run.run_id
+
+    stale = repo.start_run(child_ws.workspace_id)
+    assert repo.get_run(stale.run_id).status == "running"
+    repo.mark_stale_running_interrupted(child_ws.workspace_id)
+    assert repo.get_run(stale.run_id).status == "interrupted"
+    assert repo.status(child_ws.workspace_id)["last_completed_index_run_id"] == run.run_id
+
+
+def test_invocation_cwd_prefers_wrapper_env(monkeypatch, tmp_path):
+    external = tmp_path / "external"
+    internal = tmp_path / "Valhalla" / "services" / "ai"
+    external.mkdir()
+    internal.mkdir(parents=True)
+    monkeypatch.chdir(internal)
+    monkeypatch.setenv("VALHALLA_AI_INVOKE_CWD", str(external))
+
+    assert cli_main._invocation_cwd() == external.resolve()
+
+
+def test_direct_invocation_uses_actual_cwd(monkeypatch, tmp_path):
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.delenv("VALHALLA_AI_INVOKE_CWD", raising=False)
+
+    assert cli_main._invocation_cwd() == cwd.resolve()
+
+
+def test_progress_events_are_metadata_only(tmp_path):
+    settings = _settings(tmp_path)
+    provider = FakeProvider()
+    service = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    service.create_collection("progress")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    secret = "API_KEY=secret-progress-value"
+    (docs / "note.md").write_text(f"safe text {secret}\n", encoding="utf-8")
+    events = []
+
+    import asyncio
+
+    asyncio.run(
+        service.index_path(
+            "progress",
+            docs,
+            progress_callback=events.append,
+        )
+    )
+
+    assert [event["event"] for event in events] == [
+        "scan_started",
+        "scan_completed",
+        "file_processed",
+        "index_completed",
+    ]
+    serialized = str(events)
+    assert "safe text" not in serialized
+    assert "secret-progress-value" not in serialized
+    assert "embedding" not in serialized.lower() or "embedding_batches" in serialized
+
+
+class CapturingService:
+    def __init__(self) -> None:
+        self.requests = []
+
+    async def chat(self, request, request_id: str):
+        self.requests.append(request)
+        return ChatResponse(
+            request_id=request_id,
+            model_alias="local-fast",
+            model="qwen3:4b-instruct",
+            provider="ollama",
+            content="ok",
+            usage=Usage(total_tokens=1),
+            timing=Timing(total_ms=1, provider_ms=1),
+            routing=RoutingInfo(complexity_score=1, reason="test", forced=False),
+            cloud=CloudInfo(),
+        )
+
+
+def test_cli_ask_workspace_precedence(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    repo = WorkspaceRepository(settings.storage.database_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    collection = _collection(settings, "repo")
+    repo.create_workspace(
+        name="repo",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+    service = CapturingService()
+
+    class Provider:
+        async def close(self):
+            return None
+
+    async def fake_service(_settings):
+        return service, Provider()
+
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+    monkeypatch.setattr(cli_main, "_service", fake_service)
+    monkeypatch.setenv("VALHALLA_AI_INVOKE_CWD", str(root))
+
+    runner = CliRunner()
+    auto = runner.invoke(cli_main.app, ["ask", "question"])
+    explicit = runner.invoke(cli_main.app, ["ask", "question", "--knowledge", "other"])
+    opt_out = runner.invoke(cli_main.app, ["ask", "question", "--no-knowledge"])
+    conflict = runner.invoke(
+        cli_main.app,
+        ["ask", "question", "--no-knowledge", "--knowledge", "other"],
+    )
+
+    assert auto.exit_code == 0
+    assert service.requests[0].knowledge.collections == [collection.collection_id]
+    assert explicit.exit_code == 0
+    assert service.requests[1].knowledge.collections == ["other"]
+    assert opt_out.exit_code == 0
+    assert service.requests[2].knowledge is None
+    assert conflict.exit_code == 2
+    assert "--no-knowledge cannot be combined" in conflict.output
+
+
+def test_init_adopts_existing_collection_without_reembedding(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    provider = FakeProvider()
+    repository = KnowledgeRepository(settings.storage.database_path)
+    service = KnowledgeService(settings, repository, provider)
+    collection = service.create_collection("valhalla")
+    root = tmp_path / "Valhalla"
+    root.mkdir()
+    readme = root / "README.md"
+    readme.write_text("Valhalla prevents cloud cost underestimation.\n", encoding="utf-8")
+
+    first = asyncio.run(service.index_path("valhalla", root))
+    requests_after_first_index = len(provider.embedding_requests)
+    provider.embedding_requests.clear()
+
+    class Provider:
+        async def close(self):
+            return None
+
+    def fake_new_knowledge_service(_settings):
+        return service, Provider()
+
+    async def fake_knowledge_service(_settings):
+        return service, Provider()
+
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+    monkeypatch.setattr(cli_main, "_new_knowledge_service", fake_new_knowledge_service)
+    monkeypatch.setattr(cli_main, "_knowledge_service", fake_knowledge_service)
+    monkeypatch.setenv("VALHALLA_AI_INVOKE_CWD", str(root))
+
+    result = CliRunner().invoke(cli_main.app, ["init", "--name", "valhalla"])
+
+    assert result.exit_code == 0
+    collections = repository.list_collections()
+    assert [item.name for item in collections] == ["valhalla"]
+    assert collections[0].collection_id == collection.collection_id
+    status = repository.status("valhalla")
+    assert status["documents"] == first["documents_indexed"]
+    assert status["chunks"] == first["chunks_created"]
+    assert provider.embedding_requests == []
+    assert requests_after_first_index > 0
+    workspace_status = WorkspaceRepository(settings.storage.database_path).status("valhalla")
+    assert workspace_status["workspace"]["collection_id"] == collection.collection_id
+    assert workspace_status["last_run"]["status"] == "completed"
+    assert workspace_status["last_run"]["files_unchanged"] == 1
+    assert workspace_status["last_run"]["embedding_batches"] == 0

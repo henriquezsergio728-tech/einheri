@@ -164,6 +164,45 @@ CREATE TABLE IF NOT EXISTS knowledge_operations (
   metadata_json text NOT NULL DEFAULT '{}',
   FOREIGN KEY(collection_id) REFERENCES knowledge_collections(collection_id) ON DELETE SET NULL
 );
+
+CREATE TABLE IF NOT EXISTS ai_workspaces (
+  workspace_id text PRIMARY KEY,
+  name text NOT NULL UNIQUE,
+  canonical_root text NOT NULL UNIQUE,
+  collection_id text NOT NULL,
+  created_at text NOT NULL,
+  updated_at text NOT NULL,
+  last_indexed_at text,
+  last_completed_index_run_id text,
+  metadata_json text NOT NULL DEFAULT '{}',
+  FOREIGN KEY(collection_id) REFERENCES knowledge_collections(collection_id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS ai_workspace_index_runs (
+  run_id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  started_at text NOT NULL,
+  finished_at text,
+  status text NOT NULL,
+  files_discovered integer NOT NULL DEFAULT 0,
+  files_processed integer NOT NULL DEFAULT 0,
+  files_unchanged integer NOT NULL DEFAULT 0,
+  files_changed integer NOT NULL DEFAULT 0,
+  files_skipped integer NOT NULL DEFAULT 0,
+  documents_indexed integer NOT NULL DEFAULT 0,
+  documents_deleted integer NOT NULL DEFAULT 0,
+  chunks_created integer NOT NULL DEFAULT 0,
+  embedding_batches integer NOT NULL DEFAULT 0,
+  error_code text,
+  error_summary text,
+  metadata_json text NOT NULL DEFAULT '{}',
+  created_at text NOT NULL,
+  updated_at text NOT NULL,
+  FOREIGN KEY(workspace_id) REFERENCES ai_workspaces(workspace_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_workspace_index_runs_workspace
+ON ai_workspace_index_runs(workspace_id, started_at DESC);
 """
 
 

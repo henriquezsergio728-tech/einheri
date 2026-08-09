@@ -106,6 +106,40 @@ class KnowledgeRepository:
             "embedding_dimension": row["embedding_dimension"],
         }
 
+    def source_status(self, collection_id: str, path: Path) -> dict[str, Any]:
+        canonical_uri = path.expanduser().resolve().as_posix()
+        with connect(self.database_path) as connection:
+            row = connection.execute(
+                """
+                SELECT s.source_id, s.canonical_uri, s.display_name, s.content_hash,
+                       s.indexed_at, s.missing, COUNT(c.chunk_id) AS chunks
+                FROM knowledge_sources s
+                LEFT JOIN knowledge_chunks c ON c.source_id = s.source_id
+                WHERE s.collection_id = ? AND s.canonical_uri = ?
+                GROUP BY s.source_id
+                """,
+                (collection_id, canonical_uri),
+            ).fetchone()
+        if row is None:
+            return {
+                "indexed": False,
+                "path": canonical_uri,
+                "source_id": None,
+                "display_name": None,
+                "indexed_at": None,
+                "missing": False,
+                "chunks": 0,
+            }
+        return {
+            "indexed": True,
+            "path": row["canonical_uri"],
+            "source_id": row["source_id"],
+            "display_name": row["display_name"],
+            "indexed_at": row["indexed_at"],
+            "missing": bool(row["missing"]),
+            "chunks": row["chunks"] or 0,
+        }
+
     def embedding_dimension(self, collection_id: str) -> int | None:
         with connect(self.database_path) as connection:
             row = connection.execute(
