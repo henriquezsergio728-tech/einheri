@@ -266,6 +266,23 @@ From the repository root:
 ./val ai knowledge search valhalla "How does local inference work?"
 ```
 
+For shell-native daily use, install the global launcher from the repository
+root:
+
+```bash
+./val cli install
+val ai status
+val ai ask "Explain CAP theorem"
+```
+
+The launcher is installed at `~/.local/bin/val` and delegates to the canonical
+repository `./val`, so repository updates also update the global command suite.
+It preserves the caller working directory for workspace-aware commands. From an
+unregistered directory, `val ai ask ...` runs local AI with no automatic
+knowledge selection or workspace creation. From a registered workspace or child
+directory, workspace-associated knowledge is selected automatically unless
+`--no-knowledge` or an explicit `--knowledge ...` override is supplied.
+
 The CLI uses shared orchestration services directly, so routing logic is not duplicated.
 
 ## Offline Mode
