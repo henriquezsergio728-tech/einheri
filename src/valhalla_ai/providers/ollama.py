@@ -21,6 +21,7 @@ from valhalla_ai.providers.base import (
     ProviderModel,
     ProviderReasoningOutputLeak,
     ProviderTimeout,
+    ProviderToolCall,
     ProviderUnavailable,
 )
 
@@ -109,6 +110,8 @@ class OllamaProvider:
             payload["options"]["num_ctx"] = request.num_ctx
         if request.format is not None:
             payload["format"] = request.format
+        if request.tools:
+            payload["tools"] = request.tools
 
         try:
             response = await self._client.post("/api/chat", json=payload)
@@ -261,8 +264,30 @@ def normalize_chat_response(
         generation_ms=_duration_ms(body.get("eval_duration")),
         load_ms=_duration_ms(body.get("load_duration")),
         provider_reported_total_ms=_duration_ms(body.get("total_duration")),
+        tool_calls=_tool_calls(tool_calls),
         raw=body,
     )
+
+
+def _tool_calls(raw_tool_calls: Any) -> list[ProviderToolCall]:
+    if not isinstance(raw_tool_calls, list):
+        return []
+    calls: list[ProviderToolCall] = []
+    for index, item in enumerate(raw_tool_calls, start=1):
+        if not isinstance(item, dict):
+            continue
+        function = item.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = function.get("name")
+        arguments = function.get("arguments")
+        if not isinstance(name, str):
+            continue
+        if not isinstance(arguments, dict):
+            arguments = {}
+        call_id = item.get("id") if isinstance(item.get("id"), str) else f"tool-call-{index}"
+        calls.append(ProviderToolCall(tool_call_id=call_id, name=name, arguments=arguments))
+    return calls
 
 
 def normalize_embed_response(

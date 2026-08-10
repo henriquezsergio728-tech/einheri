@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from valhalla_ai.api.schemas import ChatMessage, Usage
 
@@ -29,6 +29,13 @@ class ProviderChatRequest(BaseModel):
     top_p: float | None = None
     top_k: int | None = None
     format: dict[str, Any] | str | None = None
+    tools: list[dict[str, Any]] | None = None
+
+
+class ProviderToolCall(BaseModel):
+    tool_call_id: str
+    name: str
+    arguments: dict[str, Any]
 
 
 class ProviderChatResponse(BaseModel):
@@ -44,6 +51,7 @@ class ProviderChatResponse(BaseModel):
     provider_request_id: str | None = None
     provider_reported_cost_usd: Decimal | None = None
     actual_cost_usd: Decimal | None = None
+    tool_calls: list[ProviderToolCall] = Field(default_factory=list)
     raw: dict[str, Any] | None = None
 
 

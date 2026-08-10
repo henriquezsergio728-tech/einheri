@@ -25,6 +25,8 @@ from valhalla_ai.api.routes_health import (
 )
 from valhalla_ai.api.routes_knowledge import get_knowledge_service_dependency
 from valhalla_ai.api.routes_knowledge import router as knowledge_router
+from valhalla_ai.api.routes_tools import get_tool_service_dependency
+from valhalla_ai.api.routes_tools import router as tools_router
 from valhalla_ai.api.routes_workspaces import (
     get_workspace_knowledge_dependency,
     get_workspace_settings_dependency,
@@ -38,6 +40,11 @@ from valhalla_ai.providers.litellm import LiteLLMProvider
 from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.storage.knowledge import KnowledgeRepository
 from valhalla_ai.storage.repository import TelemetryRepository
+from valhalla_ai.storage.tools import ToolExecutionRepository
+from valhalla_ai.storage.workspace import WorkspaceRepository
+from valhalla_ai.tools.builtins import build_tool_registry
+from valhalla_ai.tools.executor import ToolExecutor
+from valhalla_ai.tools.policy import ToolPolicy
 
 
 def create_app() -> FastAPI:
@@ -61,12 +68,24 @@ def create_app() -> FastAPI:
             KnowledgeRepository(settings.storage.database_path),
             provider,
         )
+        tool_executor = ToolExecutor(
+            build_tool_registry(
+                settings,
+                WorkspaceRepository(settings.storage.database_path),
+                knowledge_service,
+            ),
+            ToolPolicy(),
+            ToolExecutionRepository(settings.storage.database_path),
+            timeout_seconds=settings.tools.timeout_seconds,
+            result_max_chars=settings.tools.result_max_chars,
+        )
         service = OrchestrationService(
             settings,
             provider,
             telemetry,
             cloud_provider,
             knowledge_service,
+            tool_executor,
         )
         app.state.settings = settings
         app.state.provider = provider
@@ -94,12 +113,24 @@ def create_test_app(settings, provider, cloud_provider=None) -> FastAPI:
         KnowledgeRepository(settings.storage.database_path),
         provider,
     )
+    tool_executor = ToolExecutor(
+        build_tool_registry(
+            settings,
+            WorkspaceRepository(settings.storage.database_path),
+            knowledge_service,
+        ),
+        ToolPolicy(),
+        ToolExecutionRepository(settings.storage.database_path),
+        timeout_seconds=settings.tools.timeout_seconds,
+        result_max_chars=settings.tools.result_max_chars,
+    )
     api.state.service = OrchestrationService(
         settings,
         provider,
         telemetry,
         cloud_provider,
         knowledge_service,
+        tool_executor,
     )
     api.state.knowledge_service = knowledge_service
     _install_routes(api)
@@ -144,6 +175,7 @@ def _install_routes(api: FastAPI) -> None:
     api.dependency_overrides[get_provider_dependency] = _provider
     api.dependency_overrides[get_cloud_provider_dependency] = _cloud_provider
     api.dependency_overrides[get_service_dependency] = _service
+    api.dependency_overrides[get_tool_service_dependency] = _service
     api.dependency_overrides[get_knowledge_service_dependency] = _knowledge_service
     api.dependency_overrides[get_workspace_settings_dependency] = _settings
     api.dependency_overrides[get_workspace_knowledge_dependency] = _knowledge_service
@@ -153,6 +185,7 @@ def _install_routes(api: FastAPI) -> None:
     api.include_router(chat_router)
     api.include_router(knowledge_router)
     api.include_router(workspace_router)
+    api.include_router(tools_router)
 
     @api.get("/internal/ai/healthz")
     async def internal_healthz() -> dict[str, str]:

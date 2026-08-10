@@ -23,13 +23,20 @@ from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.storage.database import check_writable
 from valhalla_ai.storage.knowledge import KnowledgeRepository
 from valhalla_ai.storage.repository import BudgetRepository, TelemetryRepository
+from valhalla_ai.storage.tools import ToolExecutionRepository
 from valhalla_ai.storage.workspace import Workspace, WorkspaceRepository
+from valhalla_ai.tools.builtins import build_tool_registry
+from valhalla_ai.tools.executor import ToolExecutor
+from valhalla_ai.tools.models import ToolExecutionContext, ToolInvocation
+from valhalla_ai.tools.policy import ToolPolicy
 
 app = typer.Typer(help="Valhalla AI Mesh local-first CLI.")
 knowledge_app = typer.Typer(help="Project-scoped local knowledge commands.")
 workspace_app = typer.Typer(help="Workspace registration commands.")
+tools_app = typer.Typer(help="Controlled read-only tool commands.")
 app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(workspace_app, name="workspace")
+app.add_typer(tools_app, name="tools")
 
 INTERACTIVE_GROUNDED_TOP_K = 3
 INTERACTIVE_GROUNDED_CONTEXT_CHARS = 4000
@@ -53,8 +60,22 @@ async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProv
         KnowledgeRepository(settings.storage.database_path),
         provider,
     )
+    tool_executor = ToolExecutor(
+        build_tool_registry(settings, _workspace_repo(settings), knowledge_service),
+        ToolPolicy(),
+        ToolExecutionRepository(settings.storage.database_path),
+        timeout_seconds=settings.tools.timeout_seconds,
+        result_max_chars=settings.tools.result_max_chars,
+    )
     return (
-        OrchestrationService(settings, provider, telemetry, cloud_provider, knowledge_service),
+        OrchestrationService(
+            settings,
+            provider,
+            telemetry,
+            cloud_provider,
+            knowledge_service,
+            tool_executor,
+        ),
         provider,
     )
 
@@ -69,6 +90,18 @@ def _new_knowledge_service(settings: Settings) -> tuple[KnowledgeService, Ollama
     provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
     repository = KnowledgeRepository(settings.storage.database_path)
     return KnowledgeService(settings, repository, provider), provider
+
+
+async def _tool_executor(settings: Settings) -> tuple[ToolExecutor, OllamaProvider]:
+    service, provider = await _knowledge_service(settings)
+    executor = ToolExecutor(
+        build_tool_registry(settings, _workspace_repo(settings), service),
+        ToolPolicy(),
+        ToolExecutionRepository(settings.storage.database_path),
+        timeout_seconds=settings.tools.timeout_seconds,
+        result_max_chars=settings.tools.result_max_chars,
+    )
+    return executor, provider
 
 
 def _print_json(data: object) -> None:
@@ -335,6 +368,91 @@ def route(
         typer.echo(f"reason: {decision.reason}")
 
 
+@tools_app.command("list")
+def tools_list(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """List enabled host-side tools."""
+
+    async def run() -> int:
+        settings = load_settings()
+        executor, provider = await _tool_executor(settings)
+        try:
+            specs = [spec.model_dump() for spec in executor.registry.list()]
+        finally:
+            await provider.close()
+        if as_json:
+            _print_json(specs)
+        else:
+            for spec in specs:
+                typer.echo(
+                    f"{spec['name']}\t{spec['risk']}\t"
+                    f"workspace_required={spec['workspace_required']}\t"
+                    f"enabled={spec['enabled']}"
+                )
+        return 0
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@tools_app.command("run")
+def tools_run(
+    name: Annotated[str, typer.Argument(help="Tool name.")],
+    args_json: Annotated[str, typer.Argument(help="JSON object arguments.")] = "{}",
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Run a read-only tool through the policy/executor."""
+
+    async def run() -> int:
+        settings = load_settings()
+        executor, provider = await _tool_executor(settings)
+        workspace = _resolve_workspace(settings)
+        try:
+            raw_args = json.loads(args_json)
+            if not isinstance(raw_args, dict):
+                typer.echo("tool arguments must be a JSON object", err=True)
+                return 2
+            result = await executor.execute(
+                ToolInvocation(tool_call_id="cli-tool-run", name=name, arguments=raw_args),
+                ToolExecutionContext(
+                    request_id="cli-tool-run",
+                    tool_call_id="cli-tool-run",
+                    workspace=workspace,
+                    workspace_root=Path(workspace.canonical_root) if workspace else None,
+                    sensitivity="private",
+                    execution_mode="local_only",
+                    caller_cwd=_invocation_cwd(),
+                ),
+                tools_enabled=settings.tools.enabled,
+            )
+        except json.JSONDecodeError:
+            typer.echo("tool arguments must be valid JSON", err=True)
+            return 2
+        finally:
+            await provider.close()
+        if as_json:
+            _print_json(result.model_dump())
+        else:
+            typer.echo(f"tool: {result.tool_name}")
+            typer.echo(f"status: {result.status.value}")
+            if result.error_code:
+                typer.echo(f"error: {result.error_code}")
+            elif name == "workspace.info":
+                workspace_data = result.content.get("workspace", {})
+                typer.echo(f"workspace: {workspace_data.get('name')}")
+                typer.echo(f"root: {workspace_data.get('canonical_root')}")
+            elif name == "workspace.files":
+                for entry in result.content.get("entries", []):
+                    typer.echo(f"{entry['type']}\t{entry['path']}")
+            elif name == "knowledge.search":
+                for item in result.content.get("results", []):
+                    line = item["display_name"]
+                    if item.get("start_line"):
+                        line += f":{item['start_line']}"
+                    typer.echo(line)
+        return 0 if result.error_code is None else 1
+
+    raise typer.Exit(asyncio.run(run()))
+
+
 @app.command()
 def ask(
     prompt: Annotated[str, typer.Argument(help="Prompt to send to local Ollama.")],
@@ -357,6 +475,7 @@ def ask(
     ] = None,
     sensitivity: Annotated[str, typer.Option("--sensitivity")] = "private",
     fallback_to_local: Annotated[bool, typer.Option("--fallback-to-local")] = False,
+    tools: Annotated[bool, typer.Option("--tools")] = False,
     temperature: Annotated[float, typer.Option("--temperature")] = 0.2,
     max_tokens: Annotated[int | None, typer.Option("--max-tokens")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
@@ -370,9 +489,9 @@ def ask(
             if no_knowledge and knowledge:
                 typer.echo("--no-knowledge cannot be combined with --knowledge", err=True)
                 return 2
-            workspace = None if knowledge or no_knowledge else _resolve_workspace(settings)
+            workspace = None if knowledge else _resolve_workspace(settings)
             selected_knowledge = knowledge
-            if workspace is not None:
+            if workspace is not None and not no_knowledge:
                 selected_knowledge = [workspace.collection_id]
             knowledge_request = (
                 KnowledgeRequest(
@@ -399,6 +518,13 @@ def ask(
                     else PLAIN_LOCAL_MAX_TOKENS
                 )
             )
+            effective_tools = tools
+            metadata = {}
+            if workspace is not None:
+                metadata = {
+                    "workspace_id": workspace.workspace_id,
+                    "caller_cwd": _invocation_cwd().as_posix(),
+                }
             response = await service.chat(
                 ChatRequest(
                     messages=[ChatMessage(role="user", content=prompt)],
@@ -411,7 +537,9 @@ def ask(
                     fallback_to_local=fallback_to_local,
                     temperature=temperature,
                     max_tokens=effective_max_tokens,
+                    metadata=metadata,
                     knowledge=knowledge_request,
+                    tools_enabled=effective_tools,
                 ),
                 request_id="cli",
             )
@@ -466,6 +594,8 @@ def ask(
                     f"{response.knowledge.context_chars} chars",
                     err=True,
                 )
+            for call in response.tools.calls:
+                typer.echo(f"tool: {call.tool_name} status: {call.status}", err=True)
             if response.cloud.used:
                 cost = response.cloud.actual_cost_usd
                 charged = response.cloud.charged_cost_usd

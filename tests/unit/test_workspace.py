@@ -186,6 +186,7 @@ def test_cli_ask_workspace_precedence(monkeypatch, tmp_path):
     auto = runner.invoke(cli_main.app, ["ask", "question"])
     explicit = runner.invoke(cli_main.app, ["ask", "question", "--knowledge", "other"])
     opt_out = runner.invoke(cli_main.app, ["ask", "question", "--no-knowledge"])
+    phrase = runner.invoke(cli_main.app, ["ask", "please use a tool"])
     conflict = runner.invoke(
         cli_main.app,
         ["ask", "question", "--no-knowledge", "--knowledge", "other"],
@@ -201,7 +202,11 @@ def test_cli_ask_workspace_precedence(monkeypatch, tmp_path):
     assert service.requests[1].knowledge.collections == ["other"]
     assert opt_out.exit_code == 0
     assert service.requests[2].knowledge is None
+    assert service.requests[2].metadata["workspace_id"]
+    assert service.requests[2].metadata["caller_cwd"] == root.as_posix()
     assert service.requests[2].max_tokens == 1000
+    assert phrase.exit_code == 0
+    assert service.requests[3].tools_enabled is False
     assert conflict.exit_code == 2
     assert "--no-knowledge cannot be combined" in conflict.output
 

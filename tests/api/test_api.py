@@ -54,6 +54,19 @@ async def test_models(settings):
 
 
 @pytest.mark.asyncio
+async def test_tools_list_exposes_safe_specs(settings):
+    async with httpx.AsyncClient(transport=transport(settings), base_url="http://test") as client:
+        response = await client.get("/v1/tools")
+
+    assert response.status_code == 200
+    body = response.json()
+    names = [tool["name"] for tool in body]
+    assert names == ["knowledge.search", "workspace.files", "workspace.info"]
+    assert all("handler" not in tool for tool in body)
+    assert {tool["risk"] for tool in body} == {"READ_ONLY"}
+
+
+@pytest.mark.asyncio
 async def test_route(settings):
     async with httpx.AsyncClient(transport=transport(settings), base_url="http://test") as client:
         response = await client.post(

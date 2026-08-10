@@ -232,6 +232,13 @@ class KnowledgeConfig(BaseModel):
         return self
 
 
+class ToolConfig(BaseModel):
+    enabled: bool = True
+    max_calls_per_request: int = Field(default=4, ge=0, le=16)
+    result_max_chars: int = Field(default=6000, ge=500, le=64000)
+    timeout_seconds: float = Field(default=5, gt=0, le=60)
+
+
 class Settings(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8090, ge=1, le=65535)
@@ -247,6 +254,7 @@ class Settings(BaseModel):
     storage: StorageConfig = Field(default_factory=StorageConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
+    tools: ToolConfig = Field(default_factory=ToolConfig)
 
     @field_validator("profile")
     @classmethod
@@ -484,6 +492,14 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("knowledge", {})["chat_context_max_chars"] = int(value)
     if value := env.get("VALHALLA_AI_KNOWLEDGE_MAX_CHUNKS_PER_SOURCE"):
         merged.setdefault("knowledge", {})["chat_max_chunks_per_source"] = int(value)
+    if value := env.get("VALHALLA_AI_TOOLS_ENABLED"):
+        merged.setdefault("tools", {})["enabled"] = _parse_scalar(value)
+    if value := env.get("VALHALLA_AI_MAX_TOOL_CALLS_PER_REQUEST"):
+        merged.setdefault("tools", {})["max_calls_per_request"] = int(value)
+    if value := env.get("VALHALLA_AI_TOOL_RESULT_MAX_CHARS"):
+        merged.setdefault("tools", {})["result_max_chars"] = int(value)
+    if value := env.get("VALHALLA_AI_TOOL_TIMEOUT_SECONDS"):
+        merged.setdefault("tools", {})["timeout_seconds"] = float(value)
     return merged
 
 

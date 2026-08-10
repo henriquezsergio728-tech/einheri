@@ -19,6 +19,7 @@ FastAPI orchestrator
         +-- Ollama provider abstraction
         +-- local embedding provider
         +-- project-scoped knowledge retrieval
+        +-- controlled read-only tool policy kernel
         +-- response normalization
         +-- SQLite telemetry
         |
@@ -308,6 +309,33 @@ Git root when one exists, and registers it as the workspace root. Later
 workspace-aware commands compare the caller directory with registered canonical
 roots; an exact root match or child path match selects that workspace. If
 multiple registered roots match, the deepest/most-specific root wins.
+
+Phase 4A adds a controlled read-only tool runtime. The model may propose a tool
+call, but host code validates the typed input, authorizes it through
+deterministic policy, executes it through the trusted registry, bounds the
+result, records metadata-only audit telemetry, and then gives the bounded result
+back to the model as untrusted data.
+
+```bash
+val ai tools list
+val ai tools run workspace.info
+val ai tools run workspace.files '{"path":"services/ai","depth":1,"limit":10}'
+val ai tools run knowledge.search '{"query":"cloud budget behavior","mode":"lexical","top_k":3}'
+val ai ask "What workspace am I currently in? Use a tool if useful." --tools
+```
+
+The initial tools are `workspace.info`, `workspace.files`, and
+`knowledge.search`. They are local, read-only, bounded, and separate from
+automatic grounded retrieval. `workspace.files` lists paths only and enforces
+registered-workspace containment plus ignore/secret exclusions; it does not read
+file contents. Tool results never create independent permission to use cloud
+models, and Phase 4A does not add shell execution, filesystem mutation,
+arbitrary subprocesses, MCP, agents, or auto-update behavior.
+
+Tool controls are configured with `VALHALLA_AI_TOOLS_ENABLED`,
+`VALHALLA_AI_MAX_TOOL_CALLS_PER_REQUEST`,
+`VALHALLA_AI_TOOL_RESULT_MAX_CHARS`, and
+`VALHALLA_AI_TOOL_TIMEOUT_SECONDS`.
 
 For local performance work, `val ai benchmark "..."` runs the same local
 orchestration path but prints metadata only: retrieval time, context size,

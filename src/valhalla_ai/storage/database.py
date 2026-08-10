@@ -203,6 +203,27 @@ CREATE TABLE IF NOT EXISTS ai_workspace_index_runs (
 
 CREATE INDEX IF NOT EXISTS idx_ai_workspace_index_runs_workspace
 ON ai_workspace_index_runs(workspace_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS tool_executions (
+  tool_execution_id text PRIMARY KEY,
+  request_id text NOT NULL,
+  tool_call_id text NOT NULL,
+  tool_name text NOT NULL,
+  workspace_id text,
+  risk text NOT NULL,
+  status text NOT NULL,
+  started_at text NOT NULL,
+  finished_at text,
+  duration_ms integer,
+  approval_required integer NOT NULL,
+  approval_state text NOT NULL,
+  error_code text,
+  input_metadata_json text NOT NULL DEFAULT '{}',
+  result_metadata_json text NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_tool_executions_request
+ON tool_executions(request_id, started_at DESC);
 """
 
 

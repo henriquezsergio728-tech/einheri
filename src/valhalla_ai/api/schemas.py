@@ -31,6 +31,16 @@ ErrorCode = Literal[
     "KNOWLEDGE_RETRIEVAL_FAILED",
     "KNOWLEDGE_CONTEXT_EMPTY",
     "KNOWLEDGE_CLOUD_NOT_ALLOWED",
+    "TOOL_NOT_FOUND",
+    "TOOL_SCHEMA_INVALID",
+    "TOOL_PERMISSION_DENIED",
+    "TOOL_WORKSPACE_REQUIRED",
+    "TOOL_APPROVAL_REQUIRED",
+    "TOOL_RISK_NOT_ALLOWED",
+    "TOOL_LIMIT_EXCEEDED",
+    "TOOL_EXECUTION_FAILED",
+    "TOOL_TIMEOUT",
+    "TOOL_RESULT_TOO_LARGE",
     "COLLECTION_NOT_FOUND",
     "SOURCE_SECURITY_ERROR",
     "EMBEDDING_MODEL_UNAVAILABLE",
@@ -125,6 +135,7 @@ class ChatRequest(BaseModel):
     max_tokens: int | None = Field(default=1000, ge=1)
     metadata: dict[str, Any] = Field(default_factory=dict)
     knowledge: KnowledgeRequest | None = None
+    tools_enabled: bool = False
 
     @model_validator(mode="after")
     def metadata_is_object(self) -> ChatRequest:
@@ -209,6 +220,23 @@ class AttemptInfo(BaseModel):
     error_code: str | None = None
 
 
+class ToolExecutionInfo(BaseModel):
+    tool_call_id: str
+    tool_name: str
+    risk: str
+    status: str
+    duration_ms: int | None = None
+    approval_required: bool = False
+    approval_state: str = "not_required"
+    error_code: str | None = None
+    truncated: bool = False
+
+
+class ToolInfo(BaseModel):
+    used: bool = False
+    calls: list[ToolExecutionInfo] = Field(default_factory=list)
+
+
 class ChatResponse(BaseModel):
     request_id: str
     model_alias: ModelAlias
@@ -221,6 +249,7 @@ class ChatResponse(BaseModel):
     routing: RoutingInfo
     cloud: CloudInfo = Field(default_factory=CloudInfo)
     knowledge: KnowledgeInfo = Field(default_factory=KnowledgeInfo)
+    tools: ToolInfo = Field(default_factory=ToolInfo)
     attempts: list[AttemptInfo] = Field(default_factory=list)
 
 
