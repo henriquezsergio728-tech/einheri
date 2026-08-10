@@ -24,6 +24,7 @@ class ProviderChatRequest(BaseModel):
     messages: list[ChatMessage]
     temperature: float | None = None
     max_tokens: int | None = None
+    num_ctx: int | None = None
     think: bool = False
     top_p: float | None = None
     top_k: int | None = None
@@ -36,6 +37,10 @@ class ProviderChatResponse(BaseModel):
     finish_reason: str | None = None
     usage: Usage
     latency_ms: int
+    prompt_eval_ms: int | None = None
+    generation_ms: int | None = None
+    load_ms: int | None = None
+    provider_reported_total_ms: int | None = None
     provider_request_id: str | None = None
     provider_reported_cost_usd: Decimal | None = None
     actual_cost_usd: Decimal | None = None

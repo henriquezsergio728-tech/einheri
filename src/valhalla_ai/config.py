@@ -21,6 +21,7 @@ class NetworkConfig(BaseModel):
 class OllamaConfig(BaseModel):
     base_url: HttpUrl = Field(default="http://127.0.0.1:11434")
     timeout_seconds: float = Field(default=180, gt=0, le=600)
+    local_fast_grounded_num_ctx: int | None = Field(default=4096, ge=1024, le=262144)
 
 
 class ModelConfig(BaseModel):
@@ -195,6 +196,7 @@ class KnowledgeConfig(BaseModel):
     chat_top_k: int = Field(default=6, ge=1, le=50)
     chat_max_collections: int = Field(default=4, ge=1, le=20)
     chat_context_max_chars: int = Field(default=8000, ge=500, le=64000)
+    chat_max_chunks_per_source: int | None = Field(default=None, ge=1, le=50)
     ignore_patterns: list[str] = Field(
         default_factory=lambda: [
             ".git",
@@ -401,6 +403,8 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("ollama", {})["base_url"] = value
     if value := env.get("VALHALLA_AI_REQUEST_TIMEOUT"):
         merged.setdefault("ollama", {})["timeout_seconds"] = float(value)
+    if value := env.get("VALHALLA_AI_LOCAL_FAST_GROUNDED_NUM_CTX"):
+        merged.setdefault("ollama", {})["local_fast_grounded_num_ctx"] = int(value)
     if value := env.get("VALHALLA_AI_LIGHT_MODEL"):
         merged.setdefault("models", {})["lightweight"] = value
     if value := env.get("VALHALLA_AI_GENERAL_MODEL"):
@@ -478,6 +482,8 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("knowledge", {})["chat_max_collections"] = int(value)
     if value := env.get("VALHALLA_AI_KNOWLEDGE_CONTEXT_MAX_CHARS"):
         merged.setdefault("knowledge", {})["chat_context_max_chars"] = int(value)
+    if value := env.get("VALHALLA_AI_KNOWLEDGE_MAX_CHUNKS_PER_SOURCE"):
+        merged.setdefault("knowledge", {})["chat_max_chunks_per_source"] = int(value)
     return merged
 
 

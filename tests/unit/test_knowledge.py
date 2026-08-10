@@ -9,6 +9,7 @@ import pytest
 from tests.fixtures.fakes import FakeProvider
 from valhalla_ai.config import Settings
 from valhalla_ai.knowledge.chunking import chunk_text, sha256_text
+from valhalla_ai.knowledge.models import SearchResult
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.knowledge.sources import (
     SUPPORTED_NAMES,
@@ -222,6 +223,149 @@ async def test_retrieval_modes_and_collection_isolation(tmp_path):
     collection_id = service.get_collection("one").collection_id
     assert all(result.collection_id == collection_id for result in hybrid)
     assert "privacy.md" not in {result.display_name for result in hybrid}
+
+
+def test_hybrid_search_keeps_exact_lexical_evidence_above_vector_only_noise(tmp_path, monkeypatch):
+    repo = KnowledgeRepository(tmp_path / "ai.db")
+    lexical = SearchResult(
+        chunk_id="lexical-exact",
+        collection_id="collection",
+        source_id="source-lexical",
+        document_id="doc-lexical",
+        path="/repo/workspace.py",
+        display_name="workspace.py",
+        start_line=1,
+        end_line=2,
+        text="mark_stale_running_interrupted handles interrupted index runs",
+        score=1.0,
+        method="lexical",
+    )
+    vector_only = SearchResult(
+        chunk_id="vector-noise",
+        collection_id="collection",
+        source_id="source-vector",
+        document_id="doc-vector",
+        path="/repo/noise.md",
+        display_name="noise.md",
+        start_line=1,
+        end_line=2,
+        text="nearby but not exact",
+        score=1.0,
+        method="vector",
+    )
+
+    monkeypatch.setattr(repo, "lexical_search", lambda *_args: [lexical])
+    monkeypatch.setattr(repo, "vector_search", lambda *_args, **_kwargs: [vector_only])
+
+    results = repo.hybrid_search(
+        "collection",
+        "interrupted knowledge indexing",
+        [0.1],
+        limit=2,
+        candidate_limit=2,
+    )
+
+    assert [result.display_name for result in results] == ["workspace.py", "noise.md"]
+
+
+def test_hybrid_search_rewards_cross_channel_agreement(tmp_path, monkeypatch):
+    repo = KnowledgeRepository(tmp_path / "ai.db")
+    agreed_lexical = SearchResult(
+        chunk_id="agreed",
+        collection_id="collection",
+        source_id="source-agreed",
+        document_id="doc-agreed",
+        path="/repo/agreed.md",
+        display_name="agreed.md",
+        start_line=1,
+        end_line=2,
+        text="same relevant chunk",
+        score=0.2,
+        method="lexical",
+    )
+    agreed_vector = SearchResult(
+        chunk_id="agreed",
+        collection_id="collection",
+        source_id="source-agreed",
+        document_id="doc-agreed",
+        path="/repo/agreed.md",
+        display_name="agreed.md",
+        start_line=1,
+        end_line=2,
+        text="same relevant chunk",
+        score=0.2,
+        method="vector",
+    )
+    vector_only = SearchResult(
+        chunk_id="vector-only",
+        collection_id="collection",
+        source_id="source-vector",
+        document_id="doc-vector",
+        path="/repo/vector.md",
+        display_name="vector.md",
+        start_line=1,
+        end_line=2,
+        text="high vector neighbor",
+        score=1.0,
+        method="vector",
+    )
+
+    monkeypatch.setattr(repo, "lexical_search", lambda *_args: [agreed_lexical])
+    monkeypatch.setattr(
+        repo,
+        "vector_search",
+        lambda *_args, **_kwargs: [vector_only, agreed_vector],
+    )
+
+    results = repo.hybrid_search(
+        "collection",
+        "agreement",
+        [0.1],
+        limit=2,
+        candidate_limit=2,
+    )
+
+    assert [result.chunk_id for result in results] == ["agreed", "vector-only"]
+    assert results[0].method == "hybrid"
+
+
+def test_hybrid_search_keeps_stable_ties(tmp_path, monkeypatch):
+    repo = KnowledgeRepository(tmp_path / "ai.db")
+    alpha = SearchResult(
+        chunk_id="alpha",
+        collection_id="collection",
+        source_id="source-alpha",
+        document_id="doc-alpha",
+        path="/repo/a.md",
+        display_name="a.md",
+        start_line=10,
+        end_line=11,
+        text="alpha",
+        score=1.0,
+        method="lexical",
+    )
+    beta = SearchResult(
+        chunk_id="beta",
+        collection_id="collection",
+        source_id="source-beta",
+        document_id="doc-beta",
+        path="/repo/b.md",
+        display_name="b.md",
+        start_line=1,
+        end_line=2,
+        text="beta",
+        score=1.0,
+        method="lexical",
+    )
+
+    monkeypatch.setattr(repo, "lexical_search", lambda *_args: [alpha, beta])
+    monkeypatch.setattr(repo, "vector_search", lambda *_args, **_kwargs: [])
+
+    first = repo.hybrid_search("collection", "query", [0.1], limit=2, candidate_limit=2)
+    second = repo.hybrid_search("collection", "query", [0.1], limit=2, candidate_limit=2)
+
+    assert [result.chunk_id for result in first] == ["alpha", "beta"]
+    assert [result.chunk_id for result in second] == ["alpha", "beta"]
 
 
 @pytest.mark.asyncio

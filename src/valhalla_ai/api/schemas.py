@@ -98,6 +98,8 @@ class KnowledgeRequest(BaseModel):
     collections: list[str] = Field(min_length=1)
     mode: KnowledgeRetrievalMode = "hybrid"
     top_k: int | None = Field(default=None, ge=1, le=50)
+    context_max_chars: int | None = Field(default=None, ge=500, le=64000)
+    max_chunks_per_source: int | None = Field(default=None, ge=1, le=50)
 
     @field_validator("collections")
     @classmethod
@@ -140,6 +142,12 @@ class Usage(BaseModel):
 class Timing(BaseModel):
     total_ms: int
     provider_ms: int | None = None
+    retrieval_ms: int | None = None
+    context_build_ms: int | None = None
+    prompt_eval_ms: int | None = None
+    generation_ms: int | None = None
+    load_ms: int | None = None
+    provider_reported_total_ms: int | None = None
 
 
 class RoutingInfo(BaseModel):

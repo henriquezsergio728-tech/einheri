@@ -9,10 +9,13 @@ import httpx
 import pytest
 
 from tests.fixtures.fakes import FakeCloudProvider, FakeProvider
+from valhalla_ai.api.schemas import ChatMessage, ChatRequest, KnowledgeRequest
 from valhalla_ai.config import Settings
 from valhalla_ai.knowledge.models import Collection, SearchResult
 from valhalla_ai.main import create_test_app
 from valhalla_ai.orchestration.knowledge_context import KnowledgeContextBuilder
+from valhalla_ai.orchestration.service import OrchestrationService
+from valhalla_ai.storage.repository import TelemetryRepository
 
 
 def _settings(tmp_path: Path, *, hybrid: bool = False, max_chars: int = 8000) -> Settings:
@@ -137,6 +140,33 @@ async def test_local_grounded_chat_injects_bounded_untrusted_evidence(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_grounded_local_fast_uses_measured_num_ctx(tmp_path):
+    provider = FakeProvider()
+    app = await _indexed_app(_settings(tmp_path), provider, tmp_path)
+    provider.requests.clear()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        grounded = await client.post(
+            "/v1/chat",
+            json={
+                "messages": [{"role": "user", "content": "How does local inference work?"}],
+                "knowledge": {"collections": ["valhalla"], "mode": "hybrid", "top_k": 1},
+            },
+        )
+        plain = await client.post(
+            "/v1/chat",
+            json={"messages": [{"role": "user", "content": "Say hi."}]},
+        )
+
+    assert grounded.status_code == 200
+    assert plain.status_code == 200
+    assert provider.requests[0].num_ctx == 4096
+    assert provider.requests[1].num_ctx is None
+
+
+@pytest.mark.asyncio
 async def test_unknown_model_citation_cannot_create_structured_citation(tmp_path):
     provider = FakeProvider()
     app = await _indexed_app(_settings(tmp_path), provider, tmp_path)
@@ -208,6 +238,254 @@ def test_context_builder_budget_and_duplicate_chunk_integrity(tmp_path):
     assert "highest ranked evidence" in context.messages[1].content
     assert "large excluded evidence" not in context.messages[1].content
     assert context.info.citations[0].display_name == "a.md"
+
+
+def test_context_builder_honors_max_chunks_per_source_deterministically():
+    collection = Collection(
+        collection_id="collection-a-id",
+        name="collection-a",
+        description=None,
+        created_at="now",
+        updated_at="now",
+    )
+    results = [
+        SearchResult(
+            chunk_id="chunk-a1",
+            collection_id="collection-a-id",
+            source_id="source-a",
+            document_id="doc-a",
+            path="/tmp/a.md",
+            display_name="a.md",
+            start_line=1,
+            end_line=2,
+            text="highest evidence from source a",
+            score=0.99,
+            method="hybrid",
+        ),
+        SearchResult(
+            chunk_id="chunk-a2",
+            collection_id="collection-a-id",
+            source_id="source-a",
+            document_id="doc-a",
+            path="/tmp/a.md",
+            display_name="a.md",
+            start_line=3,
+            end_line=4,
+            text="second evidence from source a",
+            score=0.98,
+            method="hybrid",
+        ),
+        SearchResult(
+            chunk_id="chunk-b1",
+            collection_id="collection-a-id",
+            source_id="source-b",
+            document_id="doc-b",
+            path="/tmp/b.md",
+            display_name="b.md",
+            start_line=1,
+            end_line=2,
+            text="evidence from source b",
+            score=0.80,
+            method="hybrid",
+        ),
+    ]
+
+    context = KnowledgeContextBuilder(max_chars=1200, max_chunks_per_source=1).build(
+        collections=[collection],
+        mode="hybrid",
+        results=results,
+        retrieval_latency_ms=7,
+        allow_knowledge_cloud=False,
+    )
+
+    assert [citation.display_name for citation in context.info.citations] == ["a.md", "b.md"]
+    assert "highest evidence from source a" in context.messages[1].content
+    assert "second evidence from source a" not in context.messages[1].content
+    assert "evidence from source b" in context.messages[1].content
+    assert context.info.evidence_available == 3
+    assert context.info.evidence_selected == 2
+    assert context.context_build_ms >= 0
+
+
+def test_context_builder_uses_query_coverage_before_source_cap():
+    collection = Collection(
+        collection_id="collection-a-id",
+        name="collection-a",
+        description=None,
+        created_at="now",
+        updated_at="now",
+    )
+    generic = SearchResult(
+        chunk_id="chunk-generic",
+        collection_id="collection-a-id",
+        source_id="source-a",
+        document_id="doc-a",
+        path="/tmp/cli.py",
+        display_name="cli.py",
+        start_line=1,
+        end_line=2,
+        text="workspace index command",
+        score=0.5,
+        method="hybrid",
+    )
+    specific = SearchResult(
+        chunk_id="chunk-specific",
+        collection_id="collection-a-id",
+        source_id="source-a",
+        document_id="doc-a",
+        path="/tmp/cli.py",
+        display_name="cli.py",
+        start_line=10,
+        end_line=11,
+        text="workspace resolution determines the current project from invocation directory",
+        score=0.5,
+        method="hybrid",
+    )
+    other = SearchResult(
+        chunk_id="chunk-other",
+        collection_id="collection-a-id",
+        source_id="source-b",
+        document_id="doc-b",
+        path="/tmp/docs.md",
+        display_name="docs.md",
+        start_line=1,
+        end_line=2,
+        text="workspace overview",
+        score=0.4,
+        method="hybrid",
+    )
+
+    context = KnowledgeContextBuilder(
+        max_chars=1200,
+        max_chunks_per_source=1,
+        query="How does workspace resolution determine the current project?",
+    ).build(
+        collections=[collection],
+        mode="hybrid",
+        results=[generic, specific, other],
+        retrieval_latency_ms=7,
+        allow_knowledge_cloud=False,
+    )
+
+    assert "current project from invocation directory" in context.messages[1].content
+    assert "workspace index command" not in context.messages[1].content
+    assert [citation.chunk_id for citation in context.info.citations] == [
+        "chunk-specific",
+        "chunk-other",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_orchestration_overfetches_when_source_diversity_can_underfill(tmp_path):
+    collection = Collection(
+        collection_id="collection-a-id",
+        name="collection-a",
+        description=None,
+        created_at="now",
+        updated_at="now",
+    )
+    candidates = [
+        SearchResult(
+            chunk_id="chunk-a1",
+            collection_id="collection-a-id",
+            source_id="source-a",
+            document_id="doc-a",
+            path="/tmp/a.md",
+            display_name="a.md",
+            start_line=1,
+            end_line=2,
+            text="source a",
+            score=0.99,
+            method="hybrid",
+        ),
+        SearchResult(
+            chunk_id="chunk-b1",
+            collection_id="collection-a-id",
+            source_id="source-b",
+            document_id="doc-b",
+            path="/tmp/b.md",
+            display_name="b.md",
+            start_line=1,
+            end_line=2,
+            text="source b first",
+            score=0.98,
+            method="hybrid",
+        ),
+        SearchResult(
+            chunk_id="chunk-b2",
+            collection_id="collection-a-id",
+            source_id="source-b",
+            document_id="doc-b",
+            path="/tmp/b.md",
+            display_name="b.md",
+            start_line=3,
+            end_line=4,
+            text="source b second",
+            score=0.97,
+            method="hybrid",
+        ),
+        SearchResult(
+            chunk_id="chunk-c1",
+            collection_id="collection-a-id",
+            source_id="source-c",
+            document_id="doc-c",
+            path="/tmp/c.md",
+            display_name="c.md",
+            start_line=1,
+            end_line=2,
+            text="source c",
+            score=0.80,
+            method="hybrid",
+        ),
+    ]
+
+    class FakeKnowledgeService:
+        def __init__(self) -> None:
+            self.search_top_k: int | None = None
+
+        def get_collection(self, _collection_ref: str) -> Collection:
+            return collection
+
+        async def search(
+            self,
+            _collection_ref: str,
+            _query: str,
+            *,
+            top_k: int,
+            mode: str,
+        ) -> list[SearchResult]:
+            self.search_top_k = top_k
+            assert mode == "hybrid"
+            return candidates[:top_k]
+
+    settings = Settings(storage={"database_path": tmp_path / "ai.db"})
+    knowledge_service = FakeKnowledgeService()
+    service = OrchestrationService(
+        settings,
+        FakeProvider(),
+        TelemetryRepository(settings.storage.database_path),
+        knowledge_service=knowledge_service,
+    )
+
+    context = await service._prepare_knowledge_context(  # noqa: SLF001
+        ChatRequest(
+            messages=[ChatMessage(role="user", content="question")],
+            knowledge=KnowledgeRequest(
+                collections=["collection-a"],
+                top_k=3,
+                max_chunks_per_source=1,
+            ),
+        )
+    )
+
+    assert knowledge_service.search_top_k == 12
+    assert [citation.display_name for citation in context.info.citations] == [
+        "a.md",
+        "b.md",
+        "c.md",
+    ]
+    assert [citation.id for citation in context.info.citations] == ["K1", "K2", "K3"]
+    assert "source b second" not in context.messages[1].content
 
 
 @pytest.mark.asyncio

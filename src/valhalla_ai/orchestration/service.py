@@ -310,6 +310,12 @@ class OrchestrationService:
         query = self._latest_user_query(request)
         mode = request.knowledge.mode
         top_k = request.knowledge.top_k or self.settings.knowledge.chat_top_k
+        max_chunks_per_source = (
+            request.knowledge.max_chunks_per_source
+            if request.knowledge.max_chunks_per_source is not None
+            else self.settings.knowledge.chat_max_chunks_per_source
+        )
+        candidate_top_k = self._knowledge_candidate_top_k(top_k, max_chunks_per_source)
         started = time.perf_counter()
         collections = []
         results: list[SearchResult] = []
@@ -321,7 +327,7 @@ class OrchestrationService:
                     await self.knowledge_service.search(
                         collection_ref,
                         query,
-                        top_k=top_k,
+                        top_k=candidate_top_k,
                         mode=mode,
                     )
                 )
@@ -352,7 +358,17 @@ class OrchestrationService:
                 "Knowledge retrieval returned no evidence for the request.",
                 {"collections": request.knowledge.collections, "mode": mode},
             )
-        builder = KnowledgeContextBuilder(max_chars=self.settings.knowledge.chat_context_max_chars)
+        context_max_chars = (
+            request.knowledge.context_max_chars
+            if request.knowledge.context_max_chars is not None
+            else self.settings.knowledge.chat_context_max_chars
+        )
+        builder = KnowledgeContextBuilder(
+            max_chars=context_max_chars,
+            max_evidence=top_k,
+            max_chunks_per_source=max_chunks_per_source,
+            query=query,
+        )
         context = builder.build(
             collections=collections,
             mode=mode,
@@ -366,10 +382,19 @@ class OrchestrationService:
                 "Retrieved evidence exceeded the configured knowledge context budget.",
                 {
                     "evidence_available": context.info.evidence_available,
-                    "context_max_chars": self.settings.knowledge.chat_context_max_chars,
+                    "context_max_chars": context_max_chars,
                 },
             )
         return context
+
+    def _knowledge_candidate_top_k(
+        self,
+        requested_top_k: int,
+        max_chunks_per_source: int | None,
+    ) -> int:
+        if max_chunks_per_source is None:
+            return requested_top_k
+        return min(max(requested_top_k * 4, requested_top_k), 50)
 
     def _latest_user_query(self, request: ChatRequest) -> str:
         for message in reversed(request.messages):
@@ -428,6 +453,15 @@ class OrchestrationService:
                 "Knowledge top_k exceeds the configured chat limit.",
                 {"max_top_k": self.settings.knowledge.chat_top_k},
             )
+        if (
+            request.knowledge.context_max_chars is not None
+            and request.knowledge.context_max_chars > self.settings.knowledge.chat_context_max_chars
+        ):
+            raise OrchestrationError(
+                "INVALID_REQUEST",
+                "Knowledge context chars exceeds the configured chat limit.",
+                {"max_context_chars": self.settings.knowledge.chat_context_max_chars},
+            )
 
     def _validate_knowledge_cloud_boundary(self, request: ChatRequest) -> None:
         if request.knowledge and not request.allow_knowledge_cloud:
@@ -453,7 +487,17 @@ class OrchestrationService:
             "knowledge_context_chars": info.context_chars,
             "knowledge_context_truncated": info.context_truncated,
             "knowledge_retrieval_latency_ms": info.retrieval_latency_ms,
+            "knowledge_context_build_latency_ms": context.context_build_ms,
         }
+
+    def _local_num_ctx(
+        self,
+        selected_alias: str,
+        knowledge_context: KnowledgeContext | None,
+    ) -> int | None:
+        if knowledge_context is None or selected_alias != "local-fast":
+            return None
+        return self.settings.ollama.local_fast_grounded_num_ctx
 
     async def _run_local(
         self,
@@ -488,6 +532,7 @@ class OrchestrationService:
                         request.temperature if "temperature" in request.model_fields_set else None
                     ),
                     max_tokens=request.max_tokens,
+                    num_ctx=self._local_num_ctx(decision.selected_alias, knowledge_context),
                 )
             )
             provider_ms = provider_response.latency_ms
@@ -510,7 +555,20 @@ class OrchestrationService:
                 content=provider_response.content,
                 finish_reason=provider_response.finish_reason,
                 usage=provider_response.usage,
-                timing=Timing(total_ms=total_ms, provider_ms=provider_ms),
+                timing=Timing(
+                    total_ms=total_ms,
+                    provider_ms=provider_ms,
+                    retrieval_ms=(
+                        knowledge_context.info.retrieval_latency_ms if knowledge_context else None
+                    ),
+                    context_build_ms=knowledge_context.context_build_ms
+                    if knowledge_context
+                    else None,
+                    prompt_eval_ms=provider_response.prompt_eval_ms,
+                    generation_ms=provider_response.generation_ms,
+                    load_ms=provider_response.load_ms,
+                    provider_reported_total_ms=provider_response.provider_reported_total_ms,
+                ),
                 routing=RoutingInfo(
                     complexity_score=decision.complexity_score,
                     reason=decision.reason,
@@ -532,8 +590,21 @@ class OrchestrationService:
             ) from exc
         except ProviderTimeout as exc:
             status, error_code, error_message = "error", "INFERENCE_TIMEOUT", str(exc)
+            details: dict[str, object] = {"model": decision.selected_model}
+            if knowledge_context is not None:
+                details.update(
+                    {
+                        "evidence_available": knowledge_context.info.evidence_available,
+                        "evidence_selected": knowledge_context.info.evidence_selected,
+                        "context_chars": knowledge_context.info.context_chars,
+                        "retrieval_latency_ms": knowledge_context.info.retrieval_latency_ms,
+                        "context_build_ms": knowledge_context.context_build_ms,
+                    }
+                )
             raise OrchestrationError(
-                error_code, error_message, {"model": decision.selected_model}
+                error_code,
+                error_message,
+                details,
             ) from exc
         except ProviderInferenceError as exc:
             status, error_code, error_message = "error", "INFERENCE_FAILED", str(exc)

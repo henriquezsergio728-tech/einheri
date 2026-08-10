@@ -193,12 +193,57 @@ def test_cli_ask_workspace_precedence(monkeypatch, tmp_path):
 
     assert auto.exit_code == 0
     assert service.requests[0].knowledge.collections == [collection.collection_id]
+    assert service.requests[0].knowledge.top_k == 3
+    assert service.requests[0].knowledge.context_max_chars == 4000
+    assert service.requests[0].knowledge.max_chunks_per_source == 1
+    assert service.requests[0].max_tokens == 384
     assert explicit.exit_code == 0
     assert service.requests[1].knowledge.collections == ["other"]
     assert opt_out.exit_code == 0
     assert service.requests[2].knowledge is None
+    assert service.requests[2].max_tokens == 1000
     assert conflict.exit_code == 2
     assert "--no-knowledge cannot be combined" in conflict.output
+
+
+def test_cli_ask_explicit_grounded_overrides_win(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    service = CapturingService()
+
+    class Provider:
+        async def close(self):
+            return None
+
+    async def fake_service(_settings):
+        return service, Provider()
+
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+    monkeypatch.setattr(cli_main, "_service", fake_service)
+
+    result = CliRunner().invoke(
+        cli_main.app,
+        [
+            "ask",
+            "question",
+            "--knowledge",
+            "repo",
+            "--knowledge-top-k",
+            "5",
+            "--knowledge-context-chars",
+            "6000",
+            "--knowledge-max-chunks-per-source",
+            "2",
+            "--max-tokens",
+            "512",
+        ],
+    )
+
+    assert result.exit_code == 0
+    request = service.requests[0]
+    assert request.knowledge.top_k == 5
+    assert request.knowledge.context_max_chars == 6000
+    assert request.knowledge.max_chunks_per_source == 2
+    assert request.max_tokens == 512
 
 
 def test_init_adopts_existing_collection_without_reembedding(monkeypatch, tmp_path):

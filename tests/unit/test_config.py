@@ -20,6 +20,7 @@ def test_environment_overrides(tmp_path):
             "VALHALLA_AI_EMBED_MODEL": "qwen3-embedding:test",
             "VALHALLA_AI_DATABASE_PATH": str(tmp_path / "custom.db"),
             "VALHALLA_AI_REQUEST_TIMEOUT": "12",
+            "VALHALLA_AI_LOCAL_FAST_GROUNDED_NUM_CTX": "8192",
             "VALHALLA_AI_CLOUD_FAST_INPUT_USD_PER_1M_CEILING": "1.50",
             "VALHALLA_AI_CLOUD_FAST_OUTPUT_USD_PER_1M_CEILING": "3.25",
             "VALHALLA_AI_CLOUD_FAST_MAX_OUTPUT_TOKENS": "256",
@@ -27,11 +28,13 @@ def test_environment_overrides(tmp_path):
             "VALHALLA_AI_TRUST_LITELLM_REPORTED_COST": "true",
             "VALHALLA_AI_KNOWLEDGE_CHUNK_CHARS": "900",
             "VALHALLA_AI_KNOWLEDGE_CHUNK_OVERLAP": "90",
+            "VALHALLA_AI_KNOWLEDGE_MAX_CHUNKS_PER_SOURCE": "2",
         },
     )
     assert settings.models.lightweight == "qwen3:4b-test"
     assert settings.models.embedding == "qwen3-embedding:test"
     assert settings.ollama.timeout_seconds == 12
+    assert settings.ollama.local_fast_grounded_num_ctx == 8192
     assert settings.storage.database_path == tmp_path / "custom.db"
     ceiling = settings.cloud.pricing_ceiling["cloud-fast"]
     assert ceiling.input_usd_per_million_tokens == Decimal("1.50")
@@ -41,6 +44,7 @@ def test_environment_overrides(tmp_path):
     assert settings.cloud.trust_litellm_reported_cost is True
     assert settings.knowledge.target_chunk_chars == 900
     assert settings.knowledge.chunk_overlap_chars == 90
+    assert settings.knowledge.chat_max_chunks_per_source == 2
 
 
 def test_default_lightweight_model_is_instruct():

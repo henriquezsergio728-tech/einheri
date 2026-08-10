@@ -14,6 +14,7 @@ import typer
 
 from valhalla_ai.api.schemas import ChatMessage, ChatRequest, KnowledgeRequest
 from valhalla_ai.config import Settings, load_settings
+from valhalla_ai.evaluation.retrieval import evaluate_retrieval
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.orchestration.router import DeterministicRouter
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
@@ -29,6 +30,12 @@ knowledge_app = typer.Typer(help="Project-scoped local knowledge commands.")
 workspace_app = typer.Typer(help="Workspace registration commands.")
 app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(workspace_app, name="workspace")
+
+INTERACTIVE_GROUNDED_TOP_K = 3
+INTERACTIVE_GROUNDED_CONTEXT_CHARS = 4000
+INTERACTIVE_GROUNDED_MAX_CHUNKS_PER_SOURCE = 1
+INTERACTIVE_GROUNDED_MAX_TOKENS = 384
+PLAIN_LOCAL_MAX_TOKENS = 1000
 
 
 async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProvider]:
@@ -66,6 +73,38 @@ def _new_knowledge_service(settings: Settings) -> tuple[KnowledgeService, Ollama
 
 def _print_json(data: object) -> None:
     typer.echo(json.dumps(data, indent=2, default=str))
+
+
+def _response_metrics(response) -> dict:
+    return {
+        "success": True,
+        "provider": response.provider,
+        "model_alias": response.model_alias,
+        "model": response.model,
+        "finish_reason": response.finish_reason,
+        "usage": response.usage.model_dump(),
+        "timing": response.timing.model_dump(),
+        "knowledge": {
+            "used": response.knowledge.used,
+            "retrieval_mode": response.knowledge.retrieval_mode,
+            "evidence_available": response.knowledge.evidence_available,
+            "evidence_selected": response.knowledge.evidence_selected,
+            "context_chars": response.knowledge.context_chars,
+            "context_truncated": response.knowledge.context_truncated,
+            "retrieval_latency_ms": response.knowledge.retrieval_latency_ms,
+            "citations": [
+                {
+                    "id": citation.id,
+                    "display_name": citation.display_name,
+                    "start_line": citation.start_line,
+                    "end_line": citation.end_line,
+                    "retrieval_method": citation.retrieval_method,
+                    "score": citation.score,
+                }
+                for citation in response.knowledge.citations
+            ],
+        },
+    }
 
 
 def _workspace_repo(settings: Settings) -> WorkspaceRepository:
@@ -308,10 +347,18 @@ def ask(
     no_knowledge: Annotated[bool, typer.Option("--no-knowledge")] = False,
     knowledge_mode: Annotated[str, typer.Option("--knowledge-mode")] = "hybrid",
     knowledge_top_k: Annotated[int | None, typer.Option("--knowledge-top-k")] = None,
+    knowledge_context_chars: Annotated[
+        int | None,
+        typer.Option("--knowledge-context-chars", min=500, max=64000),
+    ] = None,
+    knowledge_max_chunks_per_source: Annotated[
+        int | None,
+        typer.Option("--knowledge-max-chunks-per-source", min=1, max=50),
+    ] = None,
     sensitivity: Annotated[str, typer.Option("--sensitivity")] = "private",
     fallback_to_local: Annotated[bool, typer.Option("--fallback-to-local")] = False,
     temperature: Annotated[float, typer.Option("--temperature")] = 0.2,
-    max_tokens: Annotated[int, typer.Option("--max-tokens")] = 1000,
+    max_tokens: Annotated[int | None, typer.Option("--max-tokens")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Run a local AI request."""
@@ -331,10 +378,26 @@ def ask(
                 KnowledgeRequest(
                     collections=selected_knowledge,
                     mode=knowledge_mode,
-                    top_k=knowledge_top_k,
+                    top_k=knowledge_top_k or INTERACTIVE_GROUNDED_TOP_K,
+                    context_max_chars=(
+                        knowledge_context_chars or INTERACTIVE_GROUNDED_CONTEXT_CHARS
+                    ),
+                    max_chunks_per_source=(
+                        knowledge_max_chunks_per_source
+                        or INTERACTIVE_GROUNDED_MAX_CHUNKS_PER_SOURCE
+                    ),
                 )
                 if selected_knowledge and not no_knowledge
                 else None
+            )
+            effective_max_tokens = (
+                max_tokens
+                if max_tokens is not None
+                else (
+                    INTERACTIVE_GROUNDED_MAX_TOKENS
+                    if knowledge_request and mode in {"local_only", "local_first"}
+                    else PLAIN_LOCAL_MAX_TOKENS
+                )
             )
             response = await service.chat(
                 ChatRequest(
@@ -347,12 +410,25 @@ def ask(
                     sensitivity=sensitivity,
                     fallback_to_local=fallback_to_local,
                     temperature=temperature,
-                    max_tokens=max_tokens,
+                    max_tokens=effective_max_tokens,
                     knowledge=knowledge_request,
                 ),
                 request_id="cli",
             )
         except OrchestrationError as exc:
+            if not as_json and exc.code == "INFERENCE_TIMEOUT":
+                typer.echo("Local grounded inference timed out.", err=True)
+                if exc.details.get("evidence_selected") is not None:
+                    typer.echo(
+                        "Evidence: "
+                        f"{exc.details.get('evidence_selected')} chunks, "
+                        f"{exc.details.get('context_chars')} chars",
+                        err=True,
+                    )
+                typer.echo(
+                    "Try: --knowledge-top-k 3 --knowledge-context-chars 4500 --max-tokens 256",
+                    err=True,
+                )
             _print_json(
                 {
                     "error": {
@@ -399,6 +475,85 @@ def ask(
                     typer.echo(f"cloud charged reservation: ${charged:.6f}", err=True)
             typer.echo(response.content)
         return 0
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@app.command()
+def benchmark(
+    prompt: Annotated[str, typer.Argument(help="Prompt to benchmark without printing content.")],
+    model: Annotated[str | None, typer.Option("--model")] = None,
+    knowledge: Annotated[list[str] | None, typer.Option("--knowledge")] = None,
+    no_knowledge: Annotated[bool, typer.Option("--no-knowledge")] = False,
+    knowledge_mode: Annotated[str, typer.Option("--knowledge-mode")] = "hybrid",
+    knowledge_top_k: Annotated[int | None, typer.Option("--knowledge-top-k")] = None,
+    knowledge_context_chars: Annotated[
+        int | None,
+        typer.Option("--knowledge-context-chars", min=500, max=64000),
+    ] = None,
+    knowledge_max_chunks_per_source: Annotated[
+        int | None,
+        typer.Option("--knowledge-max-chunks-per-source", min=1, max=50),
+    ] = None,
+    max_tokens: Annotated[int, typer.Option("--max-tokens")] = 256,
+) -> None:
+    """Benchmark a local request and print metadata only."""
+
+    async def run() -> int:
+        settings = load_settings()
+        service, provider = await _service(settings)
+        started = time.perf_counter()
+        try:
+            if no_knowledge and knowledge:
+                typer.echo("--no-knowledge cannot be combined with --knowledge", err=True)
+                return 2
+            workspace = None if knowledge or no_knowledge else _resolve_workspace(settings)
+            selected_knowledge = knowledge
+            if workspace is not None:
+                selected_knowledge = [workspace.collection_id]
+            knowledge_request = (
+                KnowledgeRequest(
+                    collections=selected_knowledge,
+                    mode=knowledge_mode,
+                    top_k=knowledge_top_k,
+                    context_max_chars=knowledge_context_chars,
+                    max_chunks_per_source=knowledge_max_chunks_per_source,
+                )
+                if selected_knowledge and not no_knowledge
+                else None
+            )
+            response = await service.chat(
+                ChatRequest(
+                    messages=[ChatMessage(role="user", content=prompt)],
+                    force_model=model,
+                    execution_mode="local_only",
+                    allow_cloud=False,
+                    allow_knowledge_cloud=False,
+                    max_tokens=max_tokens,
+                    knowledge=knowledge_request,
+                    metadata={"benchmark": True},
+                ),
+                request_id="cli-benchmark",
+            )
+            data = _response_metrics(response)
+            data["total_wall_ms"] = int((time.perf_counter() - started) * 1000)
+            _print_json(data)
+            return 0
+        except OrchestrationError as exc:
+            _print_json(
+                {
+                    "success": False,
+                    "error": {
+                        "code": exc.code,
+                        "message": exc.message,
+                        "details": exc.details,
+                    },
+                    "total_wall_ms": int((time.perf_counter() - started) * 1000),
+                }
+            )
+            return 1
+        finally:
+            await provider.close()
 
     raise typer.Exit(asyncio.run(run()))
 
@@ -855,6 +1010,72 @@ def knowledge_search(
                         line = f"{line}-{item.end_line}"
                 typer.echo(f"{item.score:.3f}\t{item.method}\t{item.display_name}{line}")
                 typer.echo(item.text[:240].replace("\n", " "))
+        return 0
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@knowledge_app.command("eval")
+def knowledge_eval(
+    collection: Annotated[str, typer.Argument(help="Collection name or ID.")],
+    mode: Annotated[str, typer.Option("--mode")] = "all",
+    top_k: Annotated[int, typer.Option("--top-k", min=1, max=20)] = 10,
+    final_top_k: Annotated[int, typer.Option("--final-top-k", min=1, max=10)] = 3,
+    final_context_chars: Annotated[
+        int,
+        typer.Option("--final-context-chars", min=500, max=64000),
+    ] = INTERACTIVE_GROUNDED_CONTEXT_CHARS,
+    final_max_chunks_per_source: Annotated[
+        int | None,
+        typer.Option("--final-max-chunks-per-source", min=1, max=50),
+    ] = INTERACTIVE_GROUNDED_MAX_CHUNKS_PER_SOURCE,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Run the small Valhalla retrieval diagnostic set."""
+
+    async def run() -> int:
+        settings = load_settings()
+        service, provider = await _knowledge_service(settings)
+        try:
+            selected_modes = None if mode == "all" else [mode]
+            report = await evaluate_retrieval(
+                service,
+                collection,
+                raw_top_k=top_k,
+                final_top_k=final_top_k,
+                final_context_chars=final_context_chars,
+                final_max_chunks_per_source=final_max_chunks_per_source,
+                modes=selected_modes,
+            )
+        except OrchestrationError as exc:
+            _print_json(
+                {"error": {"code": exc.code, "message": exc.message, "details": exc.details}}
+            )
+            return 1
+        finally:
+            await provider.close()
+        if as_json:
+            _print_json(report)
+        else:
+            for item in report:
+                typer.echo(f"{item['id']}: {item['query']}")
+                for stage_name, stage in item["stages"].items():
+                    counts = stage["counts"]
+                    suffix = ""
+                    if stage_name == "final_context":
+                        suffix = (
+                            f" selected={stage['evidence_selected']} chars={stage['context_chars']}"
+                        )
+                    typer.echo(
+                        f"  {stage_name}: relevant={counts['relevant']} "
+                        f"partial={counts['partially_relevant']} noise={counts['noise']}"
+                        f"{suffix}"
+                    )
+                    for result in stage["results"]:
+                        typer.echo(
+                            f"    {result['rank']}. "
+                            f"{result['classification']}\t{result['display_name']}"
+                        )
         return 0
 
     raise typer.Exit(asyncio.run(run()))

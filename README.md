@@ -54,6 +54,15 @@ excludes common secret candidates including `.env`, `.env.*`, `*.pem`, `*.key`, 
 credential/secret-named files. Document text and embedding vectors are not written to
 normal telemetry or logs.
 
+Workspace indexing records run state in SQLite. Before starting a new workspace index,
+Valhalla marks any stale `running` index run for that workspace as `interrupted`, sets
+`error_code=INTERRUPTED`, and keeps the last completed run pointer intact. During indexing,
+progress updates record discovered, processed, unchanged, changed, skipped, deleted, chunk,
+and embedding-batch counts. A clean completion updates `last_indexed_at` and
+`last_completed_index_run_id`; a keyboard interrupt marks the active run `interrupted` and
+prints the retry hint to run `val ai index` again. This lets a later index continue/reconcile
+with source-hash idempotence instead of re-embedding unchanged material.
+
 ## Phase 2 Hybrid Gateway
 
 Hybrid mode keeps Ollama direct and uses LiteLLM only as a cloud gateway:
@@ -92,6 +101,16 @@ Cloud execution modes:
 - `local_first`: runs local route first; auto escalation only occurs in `cloud.escalation_mode=auto` and only with `allow_cloud=true`.
 - `cloud_direct`: requires `allow_cloud=true`, allowed sensitivity, and budget reservation.
 - `local_then_cloud_review`: runs one local draft, sends the redacted original request plus draft to `cloud-expert`, and performs exactly one cloud call.
+
+Local project knowledge has a separate cloud boundary. Grounded requests may retrieve local
+knowledge for Ollama, but knowledge-derived context is not eligible for LiteLLM/OpenAI unless
+the request explicitly sets `allow_knowledge_cloud=true`. If a `local_first` request would
+auto-escalate after using knowledge and that second consent is absent, Valhalla suppresses
+the cloud call, marks the route as `knowledge_cloud_not_allowed`, and returns the local
+response. `cloud_direct` and `local_then_cloud_review` requests with knowledge are rejected
+with `KNOWLEDGE_CLOUD_NOT_ALLOWED` unless both cloud permission and knowledge-cloud
+permission are present. Cloud preview applies the same boundary before estimating budget or
+redacting outbound messages.
 
 Sensitivity:
 
@@ -282,6 +301,36 @@ unregistered directory, `val ai ask ...` runs local AI with no automatic
 knowledge selection or workspace creation. From a registered workspace or child
 directory, workspace-associated knowledge is selected automatically unless
 `--no-knowledge` or an explicit `--knowledge ...` override is supplied.
+
+Workspace resolution starts from the original invocation directory preserved by
+the launcher. `val ai init` canonicalizes that directory, using the enclosing
+Git root when one exists, and registers it as the workspace root. Later
+workspace-aware commands compare the caller directory with registered canonical
+roots; an exact root match or child path match selects that workspace. If
+multiple registered roots match, the deepest/most-specific root wins.
+
+For local performance work, `val ai benchmark "..."` runs the same local
+orchestration path but prints metadata only: retrieval time, context size,
+evidence counts, provider latency, Ollama token counts when available, and
+finish status. Use `--knowledge-top-k`, `--knowledge-context-chars`,
+`--knowledge-max-chunks-per-source`, `--max-tokens`, and `--model` to compare
+grounded configurations without changing stored knowledge or making cloud
+calls.
+
+Interactive grounded CLI asks use a measured local daily-driver profile by
+default when workspace or explicit knowledge is active: `local-fast`,
+`top_k=3`, `context_max_chars=4000`, `max_chunks_per_source=1`, and
+`max_tokens=384`. Grounded `local-fast` requests also set Ollama
+`num_ctx=4096` by default because the measured prompt plus response budget fits
+well below that window and the model advertises a much larger maximum context.
+Override it with `VALHALLA_AI_LOCAL_FAST_GROUNDED_NUM_CTX` when testing local
+model behavior. Plain local `--no-knowledge` asks keep the larger plain-chat
+token budget, and API/config defaults remain unchanged. Explicit CLI flags
+override the interactive retrieval/output defaults.
+
+`val ai knowledge eval valhalla` runs the small built-in Valhalla retrieval
+diagnostic set and classifies top sources against expected file families. It is
+intended for source-level retrieval inspection, not answer grading.
 
 The CLI uses shared orchestration services directly, so routing logic is not duplicated.
 

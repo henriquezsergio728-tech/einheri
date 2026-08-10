@@ -392,12 +392,16 @@ class KnowledgeRepository:
         )
         combined: dict[str, SearchResult] = {}
         scores: dict[str, float] = defaultdict(float)
-        for result in _normalize(lexical):
+        lexical_ranks: dict[str, int] = {}
+        vector_ranks: dict[str, int] = {}
+        for rank, result in enumerate(lexical, start=1):
             combined[result.chunk_id] = result
-            scores[result.chunk_id] += result.score * 0.45
-        for result in _normalize(vector):
-            combined[result.chunk_id] = result
-            scores[result.chunk_id] += result.score * 0.55
+            lexical_ranks[result.chunk_id] = rank
+            scores[result.chunk_id] += _rrf_score(rank)
+        for rank, result in enumerate(vector, start=1):
+            combined.setdefault(result.chunk_id, result)
+            vector_ranks[result.chunk_id] = rank
+            scores[result.chunk_id] += _rrf_score(rank)
         merged = [
             SearchResult(
                 chunk_id=result.chunk_id,
@@ -414,7 +418,15 @@ class KnowledgeRepository:
             )
             for result in combined.values()
         ]
-        merged.sort(key=lambda item: (-item.score, item.path, item.start_line or 0))
+        merged.sort(
+            key=lambda item: (
+                -item.score,
+                lexical_ranks.get(item.chunk_id, 10**9),
+                vector_ranks.get(item.chunk_id, 10**9),
+                item.path,
+                item.start_line or 0,
+            )
+        )
         return merged[:limit]
 
     def _fts_search(
@@ -541,6 +553,10 @@ def _cosine(left: list[float], right: list[float]) -> float:
     if left_norm == 0 or right_norm == 0:
         return 0.0
     return dot / (left_norm * right_norm)
+
+
+def _rrf_score(rank: int, *, rank_constant: int = 60) -> float:
+    return 1.0 / (rank_constant + rank)
 
 
 def _normalize(results: list[SearchResult]) -> list[SearchResult]:

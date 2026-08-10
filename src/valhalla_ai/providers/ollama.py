@@ -105,6 +105,8 @@ class OllamaProvider:
             payload["think"] = request.think
         if request.max_tokens is not None:
             payload["options"]["num_predict"] = request.max_tokens
+        if request.num_ctx is not None:
+            payload["options"]["num_ctx"] = request.num_ctx
         if request.format is not None:
             payload["format"] = request.format
 
@@ -255,6 +257,10 @@ def normalize_chat_response(
             total_tokens=total_tokens,
         ),
         latency_ms=latency_ms,
+        prompt_eval_ms=_duration_ms(body.get("prompt_eval_duration")),
+        generation_ms=_duration_ms(body.get("eval_duration")),
+        load_ms=_duration_ms(body.get("load_duration")),
+        provider_reported_total_ms=_duration_ms(body.get("total_duration")),
         raw=body,
     )
 
@@ -297,6 +303,12 @@ def normalize_embed_response(
 
 def _safe_int(value: Any) -> int | None:
     return value if isinstance(value, int) else None
+
+
+def _duration_ms(value: Any) -> int | None:
+    if not isinstance(value, int | float) or value < 0:
+        return None
+    return int(value / 1_000_000)
 
 
 def _prepare_messages_for_ollama(request: ProviderChatRequest) -> list[ChatMessage]:

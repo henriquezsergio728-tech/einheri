@@ -37,6 +37,48 @@ def test_normalizes_ollama_chat_response():
     assert response.finish_reason == "stop"
 
 
+def test_normalizes_optional_ollama_timing_metadata():
+    response = normalize_chat_response(
+        {
+            "model": "qwen3:4b-instruct",
+            "message": {"role": "assistant", "content": "hello"},
+            "done": True,
+            "prompt_eval_count": 2,
+            "eval_count": 3,
+            "prompt_eval_duration": 1_500_000,
+            "eval_duration": 2_250_000,
+            "load_duration": 500_000,
+            "total_duration": 4_500_000,
+        },
+        "qwen3:4b-instruct",
+        10,
+    )
+
+    assert response.prompt_eval_ms == 1
+    assert response.generation_ms == 2
+    assert response.load_ms == 0
+    assert response.provider_reported_total_ms == 4
+
+
+def test_ignores_missing_or_malformed_ollama_timing_metadata():
+    response = normalize_chat_response(
+        {
+            "model": "qwen3:4b-instruct",
+            "message": {"role": "assistant", "content": "hello"},
+            "done": True,
+            "prompt_eval_duration": "later",
+            "eval_duration": -1,
+        },
+        "qwen3:4b-instruct",
+        10,
+    )
+
+    assert response.prompt_eval_ms is None
+    assert response.generation_ms is None
+    assert response.load_ms is None
+    assert response.provider_reported_total_ms is None
+
+
 def test_rejects_malformed_ollama_response():
     with pytest.raises(ProviderMalformedResponse):
         normalize_chat_response({"message": {}}, "qwen3:8b", 1)
@@ -150,6 +192,7 @@ async def test_qwen3_instruct_request_is_plain_direct_chat():
         assert payload["options"]["temperature"] == 0.7
         assert payload["options"]["top_p"] == 0.8
         assert payload["options"]["top_k"] == 20
+        assert "num_ctx" not in payload["options"]
         return httpx.Response(
             200,
             json={
@@ -169,6 +212,37 @@ async def test_qwen3_instruct_request_is_plain_direct_chat():
         ProviderChatRequest(
             model="qwen3:4b-instruct",
             messages=[ChatMessage(role="user", content="hi")],
+        )
+    )
+    assert response.content == "ok"
+    await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_ollama_request_includes_num_ctx_when_configured():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["options"]["num_ctx"] == 4096
+        return httpx.Response(
+            200,
+            json={
+                "model": "qwen3:4b-instruct",
+                "message": {"role": "assistant", "content": "ok"},
+                "done": True,
+                "prompt_eval_count": 1,
+                "eval_count": 1,
+            },
+        )
+
+    provider = OllamaProvider("http://127.0.0.1:11434", 1)
+    provider._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://x"
+    )  # noqa: SLF001
+    response = await provider.chat(
+        ProviderChatRequest(
+            model="qwen3:4b-instruct",
+            messages=[ChatMessage(role="user", content="hi")],
+            num_ctx=4096,
         )
     )
     assert response.content == "ok"
