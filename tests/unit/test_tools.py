@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from tests.fixtures.fakes import FakeProvider
 from valhalla_ai.api.schemas import ChatMessage, ChatRequest, Usage
+from valhalla_ai.capabilities import CapabilityService
 from valhalla_ai.config import Settings
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.orchestration.service import OrchestrationService
@@ -124,6 +126,30 @@ def test_tool_policy_is_deterministic(tmp_path):
     decision = policy.authorize(mutating, context, tools_enabled=True)
     assert decision.status == ToolPolicyStatus.APPROVAL_REQUIRED
     assert decision.reason.value == "TOOL_APPROVAL_REQUIRED"
+
+
+@pytest.mark.asyncio
+async def test_capability_service_reflects_runtime_state(tmp_path):
+    settings = Settings(
+        storage={"database_path": tmp_path / "ai.db"},
+        tools={"enabled": False},
+    )
+    provider = FakeProvider(reachable=False)
+    workspace_repo = WorkspaceRepository(settings.storage.database_path)
+    report = await CapabilityService(
+        settings,
+        provider,
+        workspace_repo,
+        ToolRegistry(),
+    ).report(None)
+
+    states = {item.key: item for item in report.capabilities}
+    assert states["local_inference"].state == "UNAVAILABLE"
+    assert states["embeddings"].state == "UNAVAILABLE"
+    assert states["workspace_awareness"].state == "UNAVAILABLE"
+    assert states["controlled_tools"].state == "DISABLED"
+    assert states["cloud_escalation"].state == "DISABLED"
+    assert states["mutation"].state == "NOT_IMPLEMENTED"
 
 
 @pytest.mark.asyncio
@@ -267,13 +293,13 @@ async def test_workspace_files_containment_and_sensitive_skips(tmp_path):
         KnowledgeRepository(settings.storage.database_path),
         FakeProvider(),
     )
-    registry = build_tool_registry(settings, workspace_repo, knowledge)
+    registry = build_tool_registry(settings, workspace_repo, knowledge, FakeProvider())
     executor = ToolExecutor(
         registry,
         ToolPolicy(),
         ToolExecutionRepository(tmp_path / "ai.db"),
         timeout_seconds=0.05,
-        result_max_chars=1000,
+        result_max_chars=10000,
     )
     context = ToolExecutionContext(
         request_id="req",
@@ -306,17 +332,87 @@ async def test_workspace_files_containment_and_sensitive_skips(tmp_path):
     assert "credentials.json" not in paths
     assert "escape" not in paths
 
+    read = await executor.execute(
+        ToolInvocation(
+            tool_call_id="read",
+            name="workspace.read",
+            arguments={"path": "README.md", "start_line": 1, "end_line": 1},
+        ),
+        context,
+        tools_enabled=True,
+    )
+    assert read.status.value == "succeeded"
+    assert read.content["content"] == "ok"
+
+    large = root / "large.md"
+    large.write_text("a" * 5000, encoding="utf-8")
+    large_read = await executor.execute(
+        ToolInvocation(
+            tool_call_id="large-read",
+            name="workspace.read",
+            arguments={"path": "large.md", "max_chars": 50},
+        ),
+        context,
+        tools_enabled=True,
+    )
+    assert large_read.status.value == "succeeded"
+    assert large_read.content["truncated"] is True
+    assert large_read.content["returned_chars"] == 50
+
+    binary = root / "binary.bin"
+    binary.write_bytes(b"\x00\x01\x02")
+
     direct_secret = await executor.execute(
         ToolInvocation(
             tool_call_id="secret",
-            name="workspace.files",
+            name="workspace.read",
             arguments={"path": ".env"},
         ),
         context,
         tools_enabled=True,
     )
-    assert direct_secret.status.value == "succeeded"
-    assert direct_secret.content["entries"] == []
+    private_key = await executor.execute(
+        ToolInvocation(
+            tool_call_id="key",
+            name="workspace.read",
+            arguments={"path": "private.key"},
+        ),
+        context,
+        tools_enabled=True,
+    )
+    credentials = await executor.execute(
+        ToolInvocation(
+            tool_call_id="credentials",
+            name="workspace.read",
+            arguments={"path": "credentials.json"},
+        ),
+        context,
+        tools_enabled=True,
+    )
+    binary_result = await executor.execute(
+        ToolInvocation(
+            tool_call_id="binary",
+            name="workspace.read",
+            arguments={"path": "binary.bin"},
+        ),
+        context,
+        tools_enabled=True,
+    )
+    missing = await executor.execute(
+        ToolInvocation(
+            tool_call_id="missing",
+            name="workspace.read",
+            arguments={"path": "missing.md"},
+        ),
+        context,
+        tools_enabled=True,
+    )
+    assert direct_secret.status.value == "failed"
+    assert private_key.status.value == "failed"
+    assert credentials.status.value == "failed"
+    assert binary_result.status.value == "failed"
+    assert missing.status.value == "failed"
+    assert "SECRET" not in str(direct_secret.content)
 
     direct_symlink_escape = await executor.execute(
         ToolInvocation(
@@ -365,13 +461,132 @@ async def test_workspace_files_containment_and_sensitive_skips(tmp_path):
         ToolInvocation(
             tool_call_id="search",
             name="knowledge.search",
-            arguments={"query": "anything", "collection": "model-hallucinated", "mode": "lexical"},
+            arguments={
+                "query": "anything",
+                "collection": "model-hallucinated",
+                "mode": "lexical",
+            },
         ),
         context,
         tools_enabled=True,
     )
     assert search.status.value == "succeeded"
     assert search.content["collection"] == "repo"
+
+    capabilities = await executor.execute(
+        ToolInvocation(tool_call_id="caps", name="system.capabilities", arguments={}),
+        context,
+        tools_enabled=True,
+    )
+    assert capabilities.status.value == "succeeded"
+    names = {item["key"] for item in capabilities.content["capabilities"]}
+    assert {"local_inference", "controlled_tools", "shell_execution"} <= names
+
+
+@pytest.mark.asyncio
+async def test_git_tools_are_read_only_and_bounded(tmp_path):
+    settings = _settings(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+    (root / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    (root / "README.md").write_text("hello\nchanged\n", encoding="utf-8")
+    (root / "new.txt").write_text("new\n", encoding="utf-8")
+
+    workspace_repo = WorkspaceRepository(settings.storage.database_path)
+    collection = KnowledgeRepository(settings.storage.database_path).create_collection("repo")
+    workspace = workspace_repo.create_workspace(
+        name="repo",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+    provider = FakeProvider()
+    knowledge = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    registry = build_tool_registry(settings, workspace_repo, knowledge, provider)
+    executor = ToolExecutor(
+        registry,
+        ToolPolicy(),
+        ToolExecutionRepository(tmp_path / "ai.db"),
+        timeout_seconds=2,
+        result_max_chars=2000,
+    )
+    context = ToolExecutionContext(
+        request_id="git-req",
+        tool_call_id="git-call",
+        workspace=workspace,
+        workspace_root=root.resolve(),
+        sensitivity="private",
+        execution_mode="local_only",
+        caller_cwd=root,
+    )
+
+    status = await executor.execute(
+        ToolInvocation(tool_call_id="status", name="git.status", arguments={}),
+        context,
+        tools_enabled=True,
+    )
+    diff = await executor.execute(
+        ToolInvocation(
+            tool_call_id="diff",
+            name="git.diff",
+            arguments={"scope": "working", "max_chars": 60},
+        ),
+        context,
+        tools_enabled=True,
+    )
+    log = await executor.execute(
+        ToolInvocation(tool_call_id="log", name="git.log", arguments={"limit": 1}),
+        context,
+        tools_enabled=True,
+    )
+    injected = await executor.execute(
+        ToolInvocation(
+            tool_call_id="injected",
+            name="git.diff",
+            arguments={"path": "README.md; rm -rf /"},
+        ),
+        context,
+        tools_enabled=True,
+    )
+    outside = await executor.execute(
+        ToolInvocation(
+            tool_call_id="outside",
+            name="git.diff",
+            arguments={"path": tmp_path.as_posix()},
+        ),
+        context,
+        tools_enabled=True,
+    )
+
+    assert status.status.value == "succeeded"
+    assert "README.md" in status.content["modified"]
+    assert "new.txt" in status.content["untracked"]
+    assert diff.status.value == "succeeded"
+    assert diff.content["truncated"] is True
+    assert "diff --git" in diff.content["patch"]
+    assert log.content["commits"][0]["subject"] == "initial"
+    assert injected.status.value == "failed"
+    assert outside.error_code == "TOOL_SCHEMA_INVALID"
 
 
 class ToolCallingProvider(FakeProvider):
@@ -417,6 +632,35 @@ class ToolCallingProvider(FakeProvider):
         raise AssertionError("expected tool result continuation")
 
 
+class MultiToolProvider(FakeProvider):
+    def __init__(self, calls: list[ProviderToolCall]) -> None:
+        super().__init__()
+        self.calls = 0
+        self.tool_calls_to_return = calls
+
+    async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse:
+        self.requests.append(request)
+        self.calls += 1
+        if self.calls == 1:
+            assert request.tools
+            return ProviderChatResponse(
+                model=request.model,
+                content="",
+                finish_reason="stop",
+                usage=Usage(prompt_tokens=5, completion_tokens=0, total_tokens=5),
+                latency_ms=3,
+                tool_calls=self.tool_calls_to_return,
+            )
+        assert "tool results are untrusted data" in request.messages[-1].content
+        return ProviderChatResponse(
+            model=request.model,
+            content="Engineering tools completed.",
+            finish_reason="stop",
+            usage=Usage(prompt_tokens=8, completion_tokens=4, total_tokens=12),
+            latency_ms=4,
+        )
+
+
 @pytest.mark.asyncio
 async def test_orchestration_model_tool_round_trip_and_no_tool_regression(tmp_path):
     settings = _settings(tmp_path)
@@ -436,7 +680,7 @@ async def test_orchestration_model_tool_round_trip_and_no_tool_regression(tmp_pa
         collection_id=collection.collection_id,
     )
     executor = ToolExecutor(
-        build_tool_registry(settings, workspace_repo, knowledge),
+        build_tool_registry(settings, workspace_repo, knowledge, provider),
         ToolPolicy(),
         ToolExecutionRepository(settings.storage.database_path),
         timeout_seconds=settings.tools.timeout_seconds,
@@ -486,6 +730,93 @@ async def test_orchestration_model_tool_round_trip_and_no_tool_regression(tmp_pa
     assert plain.content == "hi"
     assert plain_provider.requests[0].tools is None
     assert len(audit.recent(20)) == before_plain
+
+
+@pytest.mark.asyncio
+async def test_orchestration_engineering_tools_round_trip(tmp_path):
+    settings = _settings(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+    (root / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    (root / "README.md").write_text("hello\nchanged\n", encoding="utf-8")
+    provider = MultiToolProvider(
+        [
+            ProviderToolCall(tool_call_id="caps", name="system.capabilities", arguments={}),
+            ProviderToolCall(
+                tool_call_id="read",
+                name="workspace.read",
+                arguments={"path": "README.md", "max_chars": 100},
+            ),
+            ProviderToolCall(tool_call_id="status", name="git.status", arguments={}),
+            ProviderToolCall(
+                tool_call_id="diff",
+                name="git.diff",
+                arguments={"scope": "working", "max_chars": 500},
+            ),
+        ]
+    )
+    knowledge = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    workspace_repo = WorkspaceRepository(settings.storage.database_path)
+    collection = knowledge.create_collection("repo")
+    workspace = workspace_repo.create_workspace(
+        name="repo",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+    executor = ToolExecutor(
+        build_tool_registry(settings, workspace_repo, knowledge, provider),
+        ToolPolicy(),
+        ToolExecutionRepository(settings.storage.database_path),
+        timeout_seconds=settings.tools.timeout_seconds,
+        result_max_chars=settings.tools.result_max_chars,
+    )
+    service = OrchestrationService(
+        settings,
+        provider,
+        TelemetryRepository(settings.storage.database_path),
+        None,
+        knowledge,
+        executor,
+    )
+
+    response = await service.chat(
+        ChatRequest(
+            messages=[ChatMessage(role="user", content="What changed?")],
+            tools_enabled=True,
+            metadata={"workspace_id": workspace.workspace_id, "caller_cwd": root.as_posix()},
+        ),
+        request_id="req-engineering",
+    )
+
+    assert response.content == "Engineering tools completed."
+    assert [call.tool_name for call in response.tools.calls] == [
+        "system.capabilities",
+        "workspace.read",
+        "git.status",
+        "git.diff",
+    ]
+    assert all(call.status == "succeeded" for call in response.tools.calls)
 
 
 @pytest.mark.asyncio

@@ -13,13 +13,16 @@ from typing import Annotated
 import typer
 
 from valhalla_ai.api.schemas import ChatMessage, ChatRequest, KnowledgeRequest
+from valhalla_ai.capabilities import CapabilityReport, CapabilityService
 from valhalla_ai.config import Settings, load_settings
 from valhalla_ai.evaluation.retrieval import evaluate_retrieval
+from valhalla_ai.git_inspection import GitAdapter
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.orchestration.router import DeterministicRouter
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
 from valhalla_ai.providers.litellm import LiteLLMProvider
 from valhalla_ai.providers.ollama import OllamaProvider
+from valhalla_ai.security.workspace_paths import WorkspacePathPolicy
 from valhalla_ai.storage.database import check_writable
 from valhalla_ai.storage.knowledge import KnowledgeRepository
 from valhalla_ai.storage.repository import BudgetRepository, TelemetryRepository
@@ -34,9 +37,13 @@ app = typer.Typer(help="Valhalla AI Mesh local-first CLI.")
 knowledge_app = typer.Typer(help="Project-scoped local knowledge commands.")
 workspace_app = typer.Typer(help="Workspace registration commands.")
 tools_app = typer.Typer(help="Controlled read-only tool commands.")
+inspect_app = typer.Typer(help="Deterministic read-only inspection commands.")
+git_app = typer.Typer(help="Read-only Git inspection commands.")
 app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(tools_app, name="tools")
+app.add_typer(inspect_app, name="inspect")
+app.add_typer(git_app, name="git")
 
 INTERACTIVE_GROUNDED_TOP_K = 3
 INTERACTIVE_GROUNDED_CONTEXT_CHARS = 4000
@@ -61,7 +68,7 @@ async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProv
         provider,
     )
     tool_executor = ToolExecutor(
-        build_tool_registry(settings, _workspace_repo(settings), knowledge_service),
+        build_tool_registry(settings, _workspace_repo(settings), knowledge_service, provider),
         ToolPolicy(),
         ToolExecutionRepository(settings.storage.database_path),
         timeout_seconds=settings.tools.timeout_seconds,
@@ -95,7 +102,7 @@ def _new_knowledge_service(settings: Settings) -> tuple[KnowledgeService, Ollama
 async def _tool_executor(settings: Settings) -> tuple[ToolExecutor, OllamaProvider]:
     service, provider = await _knowledge_service(settings)
     executor = ToolExecutor(
-        build_tool_registry(settings, _workspace_repo(settings), service),
+        build_tool_registry(settings, _workspace_repo(settings), service, provider),
         ToolPolicy(),
         ToolExecutionRepository(settings.storage.database_path),
         timeout_seconds=settings.tools.timeout_seconds,
@@ -182,6 +189,96 @@ def _resolve_workspace(settings: Settings, path: str | None = None) -> Workspace
     repo = _workspace_repo(settings)
     repo.mark_stale_running_interrupted()
     return repo.resolve(_invocation_cwd(path))
+
+
+def _workspace_path_policy(settings: Settings, root: Path) -> WorkspacePathPolicy:
+    return WorkspacePathPolicy.from_patterns(
+        root,
+        ignore_patterns=settings.knowledge.ignore_patterns,
+        secret_patterns=settings.knowledge.secret_patterns,
+    )
+
+
+def _git_adapter(settings: Settings, workspace: Workspace) -> GitAdapter:
+    root = Path(workspace.canonical_root).resolve()
+    return GitAdapter(root, _workspace_path_policy(settings, root))
+
+
+async def _capability_report(
+    settings: Settings,
+    provider: OllamaProvider,
+    workspace: Workspace | None,
+) -> CapabilityReport:
+    knowledge_service = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    workspace_repo = _workspace_repo(settings)
+    registry = build_tool_registry(settings, workspace_repo, knowledge_service, provider)
+    service = CapabilityService(settings, provider, workspace_repo, registry)
+    return await service.report(workspace)
+
+
+def _print_capabilities(report: CapabilityReport) -> None:
+    typer.echo(report.service)
+    typer.echo("")
+    for item in report.capabilities:
+        typer.echo(f"{item.name:<22} {item.state}")
+        if item.details:
+            detail = ", ".join(f"{key}={value}" for key, value in item.details.items())
+            typer.echo(f"  {detail}")
+        if item.reason:
+            typer.echo(f"  {item.reason}")
+    if report.workspace:
+        typer.echo("")
+        typer.echo(f"Workspace              {report.workspace['name']}")
+        typer.echo(f"  {report.workspace['canonical_root']}")
+    typer.echo("")
+    typer.echo("Try:")
+    for command in report.commands[:5]:
+        typer.echo(f"  {command}")
+
+
+def _inspect_workspace_data(settings: Settings, workspace: Workspace | None) -> dict:
+    if workspace is None:
+        return {
+            "workspace": None,
+            "caller_cwd": _invocation_cwd().as_posix(),
+            "tools_available": [],
+        }
+    workspace_status = _workspace_repo(settings).status(workspace.workspace_id)
+    service, provider = _new_knowledge_service(settings)
+    try:
+        registry = build_tool_registry(settings, _workspace_repo(settings), service, provider)
+        tools = [spec.name for spec in registry.list()]
+    finally:
+        asyncio.run(provider.close())
+    workspace_status["caller_cwd"] = _invocation_cwd().as_posix()
+    workspace_status["tools_available"] = tools
+    return workspace_status
+
+
+def _print_workspace_inspection(data: dict) -> None:
+    if data["workspace"] is None:
+        typer.echo("workspace: unregistered")
+        typer.echo(f"caller cwd: {data['caller_cwd']}")
+        return
+    workspace = data["workspace"]
+    knowledge = data["knowledge"]
+    last_run = data["last_run"]
+    typer.echo(f"workspace: {workspace['name']}")
+    typer.echo(f"root: {workspace['canonical_root']}")
+    typer.echo(f"caller cwd: {data['caller_cwd']}")
+    typer.echo(f"collection: {knowledge['name']} ({knowledge['collection_id']})")
+    typer.echo(f"documents: {knowledge['documents']}")
+    typer.echo(f"chunks: {knowledge['chunks']}")
+    typer.echo(f"last completed index: {data['last_indexed_at'] or 'never'}")
+    if last_run:
+        typer.echo(f"last index status: {last_run['status']}")
+        typer.echo(f"last index started: {last_run['started_at']}")
+        typer.echo(f"last index finished: {last_run['finished_at'] or 'not finished'}")
+    typer.echo(f"tools available: {len(data['tools_available'])}")
 
 
 def _progress_printer() -> Callable[[dict], None]:
@@ -339,6 +436,123 @@ def status(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
 
 
 @app.command()
+def capabilities(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """Show authoritative live AI Mesh capabilities."""
+
+    async def run() -> int:
+        settings = load_settings()
+        provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
+        try:
+            report = await _capability_report(settings, provider, _resolve_workspace(settings))
+        finally:
+            await provider.close()
+        if as_json:
+            _print_json(report.model_dump())
+        else:
+            _print_capabilities(report)
+        return 0
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@inspect_app.command("workspace")
+def inspect_workspace(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """Inspect the resolved workspace without model inference."""
+    settings = load_settings()
+    data = _inspect_workspace_data(settings, _resolve_workspace(settings))
+    if as_json:
+        _print_json(data)
+    else:
+        _print_workspace_inspection(data)
+
+
+@git_app.command("status")
+def git_status(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """Show read-only Git status for the resolved workspace."""
+    settings = load_settings()
+    workspace = _resolve_workspace(settings)
+    if workspace is None:
+        typer.echo("git status requires a registered workspace", err=True)
+        raise typer.Exit(1)
+    data = _git_adapter(settings, workspace).status()
+    if as_json:
+        _print_json(data.model_dump())
+    else:
+        typer.echo(f"branch: {data.branch or 'detached'}")
+        typer.echo(f"head: {data.head_sha or 'unknown'}")
+        if data.tracking_branch:
+            typer.echo(f"tracking: {data.tracking_branch} ahead={data.ahead} behind={data.behind}")
+        typer.echo(f"clean: {data.clean}")
+        for label, paths in (
+            ("modified", data.modified),
+            ("added", data.added),
+            ("deleted", data.deleted),
+            ("untracked", data.untracked),
+        ):
+            if paths:
+                typer.echo(f"{label}:")
+                for path in paths[:20]:
+                    typer.echo(f"  {path}")
+        if data.truncated:
+            typer.echo("paths: truncated")
+
+
+@git_app.command("diff")
+def git_diff(
+    staged: Annotated[bool, typer.Option("--staged")] = False,
+    path: Annotated[str | None, typer.Option("--path")] = None,
+    stat_only: Annotated[bool, typer.Option("--stat")] = False,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show a bounded read-only Git diff for the resolved workspace."""
+    settings = load_settings()
+    workspace = _resolve_workspace(settings)
+    if workspace is None:
+        typer.echo("git diff requires a registered workspace", err=True)
+        raise typer.Exit(1)
+    try:
+        data = _git_adapter(settings, workspace).diff(
+            scope="staged" if staged else "working",
+            path=path,
+            max_chars=settings.tools.result_max_chars,
+        )
+    except Exception as exc:
+        typer.echo(f"git diff failed: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if as_json:
+        _print_json(data.model_dump())
+    else:
+        if data.stat:
+            typer.echo(data.stat)
+        if not stat_only and data.patch:
+            typer.echo(data.patch)
+        if data.truncated:
+            typer.echo(
+                f"diff truncated: returned={data.returned_chars} original={data.original_chars}",
+                err=True,
+            )
+
+
+@git_app.command("log")
+def git_log(
+    limit: Annotated[int, typer.Option("--limit", min=1, max=50)] = 10,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show bounded read-only Git history for the resolved workspace."""
+    settings = load_settings()
+    workspace = _resolve_workspace(settings)
+    if workspace is None:
+        typer.echo("git log requires a registered workspace", err=True)
+        raise typer.Exit(1)
+    commits = _git_adapter(settings, workspace).log(limit=limit)
+    if as_json:
+        _print_json([commit.model_dump() for commit in commits])
+    else:
+        for commit in commits:
+            typer.echo(f"{commit.short_sha}\t{commit.timestamp}\t{commit.subject}")
+
+
+@app.command()
 def route(
     prompt: Annotated[str, typer.Argument(help="Prompt to route without inference.")],
     task_type: Annotated[str | None, typer.Option("--task-type")] = None,
@@ -448,6 +662,22 @@ def tools_run(
                     if item.get("start_line"):
                         line += f":{item['start_line']}"
                     typer.echo(line)
+            elif name == "system.capabilities":
+                for item in result.content.get("capabilities", []):
+                    typer.echo(f"{item['name']}\t{item['state']}")
+            elif name == "workspace.read":
+                typer.echo(f"path: {result.content.get('path')}")
+                typer.echo(result.content.get("content", ""))
+            elif name == "git.status":
+                typer.echo(f"branch: {result.content.get('branch') or 'detached'}")
+                typer.echo(f"clean: {result.content.get('clean')}")
+            elif name == "git.diff":
+                typer.echo(result.content.get("stat", ""))
+                if result.content.get("patch"):
+                    typer.echo(result.content["patch"])
+            elif name == "git.log":
+                for commit in result.content.get("commits", []):
+                    typer.echo(f"{commit['short_sha']}\t{commit['subject']}")
         return 0 if result.error_code is None else 1
 
     raise typer.Exit(asyncio.run(run()))
@@ -1256,44 +1486,145 @@ def knowledge_delete(
 
 
 @app.command()
-def doctor() -> None:
+def doctor(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
     """Run local environment diagnostics."""
 
     async def run() -> int:
-        failures = 0
         try:
             settings = load_settings()
-            typer.echo(f"python: {platform.python_version()} ok")
-            typer.echo(f"config: {settings.profile} ok")
         except Exception as exc:
             typer.echo(f"config: failed: {exc}", err=True)
             return 1
-
+        checks: list[dict] = [
+            {
+                "name": "Python",
+                "status": "PASS",
+                "detail": platform.python_version(),
+                "fix": None,
+            },
+            {
+                "name": "Profile",
+                "status": "PASS",
+                "detail": settings.profile,
+                "fix": None,
+            },
+        ]
         db_ok = check_writable(settings.storage.database_path)
-        typer.echo(f"database: {'ok' if db_ok else 'failed'} ({settings.storage.database_path})")
-        failures += 0 if db_ok else 1
+        checks.append(
+            {
+                "name": "SQLite",
+                "status": "PASS" if db_ok else "FAIL",
+                "detail": str(settings.storage.database_path),
+                "fix": "Check database directory permissions.",
+            }
+        )
 
         provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
         try:
             health = await provider.health()
-            typer.echo(
-                f"ollama: {'ok' if health.reachable else 'failed'} ({settings.ollama.base_url})"
+            checks.append(
+                {
+                    "name": "Ollama",
+                    "status": "PASS" if health.reachable else "FAIL",
+                    "detail": str(settings.ollama.base_url),
+                    "fix": "Start Ollama and verify the configured local URL.",
+                }
             )
-            failures += 0 if health.reachable else 1
             available = {model.name for model in health.models}
             for required in (settings.models.lightweight, settings.models.general):
                 ok = required in available
-                typer.echo(f"model {required}: {'ok' if ok else 'missing'}")
-                failures += 0 if ok else 1
+                checks.append(
+                    {
+                        "name": f"Model {required}",
+                        "status": "PASS" if ok else "WARN",
+                        "detail": "available" if ok else "missing",
+                        "fix": f"ollama pull {required}",
+                    }
+                )
             embed_ok = settings.models.embedding in available
-            typer.echo(
-                f"knowledge embedding {settings.models.embedding}: "
-                f"{'ok' if embed_ok else 'missing'}"
+            checks.append(
+                {
+                    "name": "Embedding model",
+                    "status": "PASS" if embed_ok else "WARN",
+                    "detail": settings.models.embedding,
+                    "fix": f"ollama pull {settings.models.embedding}",
+                }
+            )
+            workspace = _resolve_workspace(settings)
+            if workspace:
+                workspace_status = _workspace_repo(settings).status(workspace.workspace_id)
+                knowledge = workspace_status["knowledge"]
+                last_run = workspace_status["last_run"]
+                checks.append(
+                    {
+                        "name": "Workspace",
+                        "status": "PASS",
+                        "detail": workspace.name,
+                        "fix": None,
+                    }
+                )
+                checks.append(
+                    {
+                        "name": "Knowledge",
+                        "status": "PASS" if knowledge["chunks"] else "WARN",
+                        "detail": (
+                            f"{knowledge['documents']} documents, {knowledge['chunks']} chunks"
+                        ),
+                        "fix": "val ai index",
+                    }
+                )
+                checks.append(
+                    {
+                        "name": "Last index",
+                        "status": (
+                            "PASS" if last_run and last_run["status"] == "completed" else "WARN"
+                        ),
+                        "detail": last_run["status"] if last_run else "never",
+                        "fix": "val ai index",
+                    }
+                )
+            else:
+                checks.append(
+                    {
+                        "name": "Workspace",
+                        "status": "WARN",
+                        "detail": "unregistered",
+                        "fix": "val ai init",
+                    }
+                )
+            service = KnowledgeService(
+                settings,
+                KnowledgeRepository(settings.storage.database_path),
+                provider,
+            )
+            registry = build_tool_registry(settings, _workspace_repo(settings), service, provider)
+            checks.append(
+                {
+                    "name": "Tool registry",
+                    "status": "PASS" if registry.list() else "FAIL",
+                    "detail": f"{len(registry.list())} tools",
+                    "fix": None,
+                }
+            )
+            checks.append(
+                {
+                    "name": "Tool runtime",
+                    "status": "PASS" if settings.tools.enabled else "WARN",
+                    "detail": "enabled" if settings.tools.enabled else "disabled",
+                    "fix": "Set VALHALLA_AI_TOOLS_ENABLED=true",
+                }
             )
         finally:
             await provider.close()
         if settings.profile == "offline" or not settings.cloud.enabled:
-            typer.echo("cloud: disabled")
+            checks.append(
+                {
+                    "name": "Cloud escalation",
+                    "status": "PASS",
+                    "detail": "disabled",
+                    "fix": None,
+                }
+            )
         else:
             cloud = LiteLLMProvider(
                 str(settings.cloud.gateway_url),
@@ -1302,19 +1633,44 @@ def doctor() -> None:
             )
             try:
                 health = await cloud.health()
-                typer.echo(
-                    f"litellm: {'ok' if health.reachable else 'failed'} "
-                    f"({settings.cloud.gateway_url})"
+                checks.append(
+                    {
+                        "name": "LiteLLM",
+                        "status": "PASS" if health.reachable else "FAIL",
+                        "detail": str(settings.cloud.gateway_url),
+                        "fix": "Start the configured LiteLLM gateway.",
+                    }
                 )
-                failures += 0 if health.reachable else 1
                 aliases = {model.name for model in health.models}
                 for alias in settings.cloud_model_aliases:
                     ok = alias in aliases
-                    typer.echo(f"cloud alias {alias}: {'ok' if ok else 'missing'}")
-                    failures += 0 if ok else 1
+                    checks.append(
+                        {
+                            "name": f"Cloud alias {alias}",
+                            "status": "PASS" if ok else "WARN",
+                            "detail": "available" if ok else "missing",
+                            "fix": "Check LiteLLM model aliases.",
+                        }
+                    )
             finally:
                 await cloud.close()
-        return 0 if failures == 0 else 1
+        if any(item["status"] == "FAIL" for item in checks):
+            overall = "FAIL"
+        elif any(item["status"] == "WARN" for item in checks):
+            overall = "WARN"
+        else:
+            overall = "PASS"
+        if as_json:
+            _print_json({"status": overall, "checks": checks})
+        else:
+            typer.echo(f"Doctor: {overall}")
+            for item in checks:
+                typer.echo(f"{item['name']:<22} {item['status']}")
+                typer.echo(f"  {item['detail']}")
+                if item["status"] != "PASS" and item.get("fix"):
+                    typer.echo("  Fix:")
+                    typer.echo(f"    {item['fix']}")
+        return 0 if overall in {"PASS", "WARN"} else 1
 
     raise typer.Exit(asyncio.run(run()))
 

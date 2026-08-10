@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
+
 from typer.testing import CliRunner
 
 from valhalla_ai.api.schemas import ModelInfo, ModelsResponse
+from valhalla_ai.capabilities import CapabilityItem, CapabilityReport
 from valhalla_ai.cli import main as cli_main
 from valhalla_ai.config import Settings
 from valhalla_ai.knowledge.models import Collection
+from valhalla_ai.storage.knowledge import KnowledgeRepository
+from valhalla_ai.storage.workspace import WorkspaceRepository
 from valhalla_ai.tools.models import ToolRisk, ToolSpec
 
 
@@ -95,3 +101,105 @@ def test_cli_tools_list_uses_registry(monkeypatch):
 
     assert result.exit_code == 0
     assert "workspace.info\tREAD_ONLY\tworkspace_required=True\tenabled=True" in result.output
+
+
+def test_cli_capabilities_human_and_json(monkeypatch):
+    async def fake_report(_settings, _provider, _workspace):
+        return CapabilityReport(
+            profile="offline",
+            workspace=None,
+            capabilities=[
+                CapabilityItem(
+                    key="local_inference",
+                    name="Local inference",
+                    state="READY",
+                    enabled=True,
+                    available=True,
+                    details={"model": "qwen3:4b-instruct"},
+                )
+            ],
+            commands=["val ai doctor"],
+        )
+
+    monkeypatch.setattr(cli_main, "_capability_report", fake_report)
+    monkeypatch.setattr(cli_main, "_resolve_workspace", lambda _settings: None)
+
+    human = CliRunner().invoke(cli_main.app, ["capabilities"])
+    as_json = CliRunner().invoke(cli_main.app, ["capabilities", "--json"])
+
+    assert human.exit_code == 0
+    assert "Local inference" in human.output
+    assert "READY" in human.output
+    assert as_json.exit_code == 0
+    assert '"local_inference"' in as_json.output
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(storage={"database_path": tmp_path / "ai.db"})
+
+
+def test_cli_inspect_workspace(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    workspace_repo = WorkspaceRepository(settings.storage.database_path)
+    collection = KnowledgeRepository(settings.storage.database_path).create_collection("repo")
+    workspace_repo.create_workspace(
+        name="repo",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+    monkeypatch.setenv("VALHALLA_AI_INVOKE_CWD", str(root))
+    result = CliRunner().invoke(cli_main.app, ["inspect", "workspace"])
+
+    assert result.exit_code == 0
+    assert "workspace: repo" in result.output
+    assert "documents: 0" in result.output
+
+
+def test_cli_git_commands(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+    (root / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    (root / "README.md").write_text("hello\nchanged\n", encoding="utf-8")
+    workspace_repo = WorkspaceRepository(settings.storage.database_path)
+    collection = KnowledgeRepository(settings.storage.database_path).create_collection("repo")
+    workspace_repo.create_workspace(
+        name="repo",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+    monkeypatch.setenv("VALHALLA_AI_INVOKE_CWD", str(root))
+
+    status = CliRunner().invoke(cli_main.app, ["git", "status"])
+    diff = CliRunner().invoke(cli_main.app, ["git", "diff", "--stat"])
+    log = CliRunner().invoke(cli_main.app, ["git", "log", "--limit", "1"])
+
+    assert status.exit_code == 0
+    assert "README.md" in status.output
+    assert diff.exit_code == 0
+    assert "README.md" in diff.output
+    assert log.exit_code == 0
+    assert "initial" in log.output

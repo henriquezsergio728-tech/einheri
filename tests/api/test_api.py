@@ -61,7 +61,16 @@ async def test_tools_list_exposes_safe_specs(settings):
     assert response.status_code == 200
     body = response.json()
     names = [tool["name"] for tool in body]
-    assert names == ["knowledge.search", "workspace.files", "workspace.info"]
+    assert names == [
+        "git.diff",
+        "git.log",
+        "git.status",
+        "knowledge.search",
+        "system.capabilities",
+        "workspace.files",
+        "workspace.info",
+        "workspace.read",
+    ]
     assert all("handler" not in tool for tool in body)
     assert {tool["risk"] for tool in body} == {"READ_ONLY"}
 

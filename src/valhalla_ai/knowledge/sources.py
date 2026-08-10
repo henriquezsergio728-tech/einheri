@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import fnmatch
 import mimetypes
 from collections.abc import Iterable
 from pathlib import Path
 
 from valhalla_ai.knowledge.chunking import sha256_text
 from valhalla_ai.knowledge.models import LoadedDocument
+from valhalla_ai.security.workspace_paths import is_relative_to, looks_binary, path_is_ignored
 
 SUPPORTED_SUFFIXES = {
     ".txt",
@@ -82,23 +82,23 @@ def discover_documents(
                 continue
             counts["files_discovered"] += 1
             resolved = path.resolve(strict=True)
-            if not _is_relative_to(resolved, root if root.is_dir() else root.parent):
+            if not is_relative_to(resolved, root if root.is_dir() else root.parent):
                 counts["files_skipped"] += 1
                 continue
             relative_path = (
                 resolved.relative_to(root).as_posix() if root.is_dir() else resolved.name
             )
-            if _ignored(relative_path, path.name, ignore_patterns):
+            if path_is_ignored(relative_path, path.name, ignore_patterns):
                 counts["files_skipped"] += 1
                 continue
-            if _ignored(relative_path, path.name, secret_patterns):
+            if path_is_ignored(relative_path, path.name, secret_patterns):
                 counts["secret_files_skipped"] += 1
                 continue
             if not _supported(path):
                 counts["files_skipped"] += 1
                 continue
             raw = resolved.read_bytes()
-            if _looks_binary(raw):
+            if looks_binary(raw):
                 counts["binary_files_skipped"] += 1
                 continue
             text = raw.decode("utf-8")
@@ -118,28 +118,8 @@ def discover_documents(
     return root, documents, counts
 
 
-def _ignored(relative_path: str, name: str, patterns: Iterable[str]) -> bool:
-    parts = relative_path.split("/")
-    for pattern in patterns:
-        if any(fnmatch.fnmatch(part, pattern) for part in parts):
-            return True
-        if fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(relative_path, pattern):
-            return True
-    return False
-
-
 def _supported(path: Path) -> bool:
     return path.suffix.lower() in SUPPORTED_SUFFIXES or path.name.lower() in SUPPORTED_NAMES
-
-
-def _looks_binary(raw: bytes) -> bool:
-    if b"\x00" in raw[:4096]:
-        return True
-    if not raw:
-        return False
-    sample = raw[:4096]
-    control = sum(1 for byte in sample if byte < 9 or 14 <= byte < 32)
-    return control / len(sample) > 0.20
 
 
 def _media_type(path: Path) -> str:
@@ -157,11 +137,3 @@ def _language(path: Path) -> str | None:
     if name == "makefile":
         return "makefile"
     return None
-
-
-def _is_relative_to(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False

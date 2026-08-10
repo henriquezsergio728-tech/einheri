@@ -317,20 +317,35 @@ result, records metadata-only audit telemetry, and then gives the bounded result
 back to the model as untrusted data.
 
 ```bash
+val ai capabilities
+val ai doctor
+val ai inspect workspace
+val ai git status
+val ai git diff --stat
+val ai git log --limit 5
 val ai tools list
 val ai tools run workspace.info
 val ai tools run workspace.files '{"path":"services/ai","depth":1,"limit":10}'
+val ai tools run workspace.read '{"path":"services/ai/README.md","start_line":1,"end_line":20}'
 val ai tools run knowledge.search '{"query":"cloud budget behavior","mode":"lexical","top_k":3}'
 val ai ask "What workspace am I currently in? Use a tool if useful." --tools
 ```
 
-The initial tools are `workspace.info`, `workspace.files`, and
-`knowledge.search`. They are local, read-only, bounded, and separate from
-automatic grounded retrieval. `workspace.files` lists paths only and enforces
-registered-workspace containment plus ignore/secret exclusions; it does not read
-file contents. Tool results never create independent permission to use cloud
-models, and Phase 4A does not add shell execution, filesystem mutation,
-arbitrary subprocesses, MCP, agents, or auto-update behavior.
+Ask vs inspect: use deterministic operator commands for authoritative live
+state, and use `val ai ask ... --tools --no-knowledge` when the model should
+interpret bounded local tool results. Runtime capability questions should start
+with `val ai capabilities`; they should not depend on RAG.
+
+The read-only tools include `system.capabilities`, `workspace.info`,
+`workspace.files`, `workspace.read`, `knowledge.search`, `git.status`,
+`git.diff`, and `git.log`. They are local, bounded, and separate from automatic
+grounded retrieval. `workspace.read` can read bounded UTF-8 text from allowed
+workspace files, but shared workspace path policy denies sensitive files,
+absolute paths, parent traversal, binary files, and symlink escapes. Git tools
+use a dedicated allowlisted adapter, not generic shell execution. Tool results
+never create independent permission to use cloud models, and Phase 4 does not
+add filesystem mutation, arbitrary subprocesses, MCP, agents, or auto-update
+behavior.
 
 Tool controls are configured with `VALHALLA_AI_TOOLS_ENABLED`,
 `VALHALLA_AI_MAX_TOOL_CALLS_PER_REQUEST`,
