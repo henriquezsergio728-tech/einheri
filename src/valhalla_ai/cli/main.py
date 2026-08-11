@@ -19,6 +19,10 @@ from valhalla_ai.evaluation.retrieval import evaluate_retrieval
 from valhalla_ai.git_inspection import GitAdapter
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.mcp_gateway.client import LocalStdioMcpClient
+from valhalla_ai.mcp_gateway.configuration import (
+    McpConfigurationError,
+    McpConfigurationService,
+)
 from valhalla_ai.mcp_gateway.tools import import_mcp_tools
 from valhalla_ai.orchestration.router import DeterministicRouter
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
@@ -43,6 +47,7 @@ approvals_app = typer.Typer(help="Durable mutation approval records.")
 inspect_app = typer.Typer(help="Deterministic read-only inspection commands.")
 git_app = typer.Typer(help="Read-only Git inspection commands.")
 mcp_app = typer.Typer(help="Local stdio MCP server commands.")
+mcp_env_ref_app = typer.Typer(help="MCP environment reference commands.")
 app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(tools_app, name="tools")
@@ -50,6 +55,7 @@ app.add_typer(approvals_app, name="approvals")
 app.add_typer(inspect_app, name="inspect")
 app.add_typer(git_app, name="git")
 app.add_typer(mcp_app, name="mcp")
+mcp_app.add_typer(mcp_env_ref_app, name="env-ref")
 
 INTERACTIVE_GROUNDED_TOP_K = 3
 INTERACTIVE_GROUNDED_CONTEXT_CHARS = 4000
@@ -275,6 +281,15 @@ def _mcp_server(settings: Settings, name: str):
             return server
     typer.echo("MCP server not configured", err=True)
     raise typer.Exit(1)
+
+
+def _mcp_config_service(settings: Settings | None = None) -> McpConfigurationService:
+    return McpConfigurationService(settings or load_settings())
+
+
+def _mcp_error(exc: McpConfigurationError) -> int:
+    typer.echo(f"{exc.code}: {exc.message}", err=True)
+    return 2
 
 
 async def _capability_report(
@@ -686,25 +701,85 @@ def tools_list(as_json: Annotated[bool, typer.Option("--json")] = False) -> None
 @mcp_app.command("list")
 def mcp_list(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
     """List configured local stdio MCP servers."""
-    settings = load_settings()
-    data = [
-        {
-            "name": server.name,
-            "transport": server.transport,
-            "enabled": server.enabled,
-            "configured_tools": len(server.tools),
-        }
-        for server in settings.mcp.servers
-    ]
+    service = _mcp_config_service()
+    data = {"config_source": service.config_source, "servers": service.list_servers()}
     if as_json:
-        _print_json({"enabled": settings.mcp.enabled, "servers": data})
+        _print_json(data)
         return
-    typer.echo(f"mcp: {'enabled' if settings.mcp.enabled else 'disabled'}")
-    for item in data:
-        typer.echo(
-            f"{item['name']}\t{item['transport']}\t"
-            f"enabled={item['enabled']}\tconfigured_tools={item['configured_tools']}"
+    typer.echo(f"config_source: {data['config_source']}")
+    for item in data["servers"]:
+        state = "enabled" if item["enabled"] else "disabled"
+        discovered = item["discovered_tools"]
+        tools = (
+            f"{item['allowed_tools']}/{discovered}"
+            if discovered is not None
+            else str(item["allowed_tools"])
         )
+        typer.echo(f"{item['name']}\t{state}\ttools={tools}\tsource={item['config_source']}")
+
+
+@mcp_app.command("add")
+def mcp_add(
+    name: Annotated[str, typer.Argument(help="MCP server name.")],
+    command: Annotated[str, typer.Option("--command", help="Executable path or name.")],
+    args: Annotated[list[str] | None, typer.Option("--arg", help="Argument argv entry.")] = None,
+    cwd: Annotated[str | None, typer.Option("--cwd", help="Server working directory.")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Add a disabled persistent local stdio MCP server."""
+    service = _mcp_config_service()
+    try:
+        server = service.add_server(name, command, args or [], cwd)
+    except McpConfigurationError as exc:
+        raise typer.Exit(_mcp_error(exc)) from exc
+    if as_json:
+        _print_json({"server": server, "state": "disabled", "config_source": service.config_source})
+        return
+    typer.echo(f"Added MCP server '{server['name']}'")
+    typer.echo("state: disabled")
+    typer.echo(f"command: {server['command']}")
+    typer.echo("Next:")
+    typer.echo(f"  val ai mcp refresh {server['name']}")
+
+
+@mcp_app.command("remove")
+def mcp_remove(
+    name: Annotated[str, typer.Argument(help="MCP server name.")],
+    yes: Annotated[bool, typer.Option("--yes", help="Do not prompt.")] = False,
+) -> None:
+    """Remove Valhalla MCP configuration only."""
+    if not yes and not typer.confirm(
+        "Remove Valhalla MCP configuration only? Server files/executables are not deleted."
+    ):
+        raise typer.Exit(1)
+    service = _mcp_config_service()
+    try:
+        service.remove_server(name)
+    except McpConfigurationError as exc:
+        raise typer.Exit(_mcp_error(exc)) from exc
+    typer.echo(f"Removed MCP server '{name}' configuration only.")
+
+
+@mcp_app.command("enable")
+def mcp_enable(name: Annotated[str, typer.Argument(help="MCP server name.")]) -> None:
+    """Enable a configured MCP server without launching it."""
+    service = _mcp_config_service()
+    try:
+        service.set_enabled(name, True)
+    except McpConfigurationError as exc:
+        raise typer.Exit(_mcp_error(exc)) from exc
+    typer.echo(f"Enabled MCP server '{name}'")
+
+
+@mcp_app.command("disable")
+def mcp_disable(name: Annotated[str, typer.Argument(help="MCP server name.")]) -> None:
+    """Disable a configured MCP server while retaining policies and discovery."""
+    service = _mcp_config_service()
+    try:
+        service.set_enabled(name, False)
+    except McpConfigurationError as exc:
+        raise typer.Exit(_mcp_error(exc)) from exc
+    typer.echo(f"Disabled MCP server '{name}'")
 
 
 @mcp_app.command("inspect")
@@ -713,31 +788,57 @@ def mcp_inspect(
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Inspect configured MCP server policy without exposing secrets."""
-    settings = load_settings()
-    server = _mcp_server(settings, server_name)
-    data = {
-        "name": server.name,
-        "transport": server.transport,
-        "enabled": server.enabled,
-        "command": Path(server.command).name,
-        "args_count": len(server.args),
-        "cwd": server.cwd.as_posix() if server.cwd else None,
-        "env_keys": sorted(server.env),
-        "tools": [tool.model_dump() for tool in server.tools],
-    }
+    service = _mcp_config_service()
+    try:
+        data = service.inspect_server(server_name)
+    except McpConfigurationError as exc:
+        raise typer.Exit(_mcp_error(exc)) from exc
     if as_json:
         _print_json(data)
         return
     typer.echo(f"server: {data['name']}")
+    typer.echo(f"server id: {data['server_id'] or 'ephemeral'}")
     typer.echo(f"transport: {data['transport']}")
     typer.echo(f"enabled: {data['enabled']}")
     typer.echo(f"command: {data['command']}")
-    typer.echo(f"env keys: {', '.join(data['env_keys']) if data['env_keys'] else 'none'}")
-    for tool in data["tools"]:
-        typer.echo(
-            f"{tool['remote_name']}\t{tool['risk']}\t"
-            f"enabled={tool['enabled']}\tworkspace_required={tool['workspace_required']}"
-        )
+    typer.echo(f"args count: {data['args_count']}")
+    typer.echo(f"cwd: {data['cwd'] or 'default'}")
+    typer.echo(
+        f"timeouts: startup={data['startup_timeout_seconds']} call={data['call_timeout_seconds']}"
+    )
+    typer.echo(f"env refs: {len(data['env_refs'])}")
+    typer.echo(f"allowed tools: {data['allowed_tools']}")
+    typer.echo(f"discovered tools: {data['discovered_tools']}")
+    typer.echo(f"last refresh: {data['last_refresh'] or 'never'}")
+    typer.echo("Trust boundary: Valhalla controls MCP tool calls, not the server process sandbox.")
+
+
+@mcp_app.command("refresh")
+def mcp_refresh(
+    server_name: Annotated[str, typer.Argument(help="Configured MCP server name.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Launch a configured local server and persist bounded tool discovery."""
+
+    async def run() -> int:
+        service = _mcp_config_service()
+        try:
+            states = await service.refresh(server_name)
+        except McpConfigurationError as exc:
+            return _mcp_error(exc)
+        except Exception as exc:
+            typer.echo(f"MCP_REFRESH_FAILED: {exc}", err=True)
+            return 1
+        if as_json:
+            _print_json({"server": server_name, "tools": states})
+        else:
+            typer.echo(f"server: {server_name}")
+            typer.echo(f"discovered: {len([state for state in states if state['last_seen_at']])}")
+            for state in states:
+                typer.echo(f"{state['remote_name']}\t{state['state']}")
+        return 0
+
+    raise typer.Exit(asyncio.run(run()))
 
 
 @mcp_app.command("tools")
@@ -745,31 +846,81 @@ def mcp_tools(
     server_name: Annotated[str, typer.Argument(help="Configured MCP server name.")],
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Discover advertised tools from a configured MCP server without executing them."""
+    """Show latest MCP tool discovery and trust state without executing tools."""
 
     async def run() -> int:
         settings = load_settings()
-        server = _mcp_server(settings, server_name)
-        client = LocalStdioMcpClient(
-            server,
-            max_schema_chars=settings.mcp.max_schema_chars,
-            max_description_chars=settings.mcp.max_description_chars,
-            stderr_max_chars=settings.mcp.stderr_max_chars,
-        )
-        descriptors = await client.discover(settings.mcp.max_tools_per_server)
-        data = [descriptor.model_dump() for descriptor in descriptors]
+        service = _mcp_config_service(settings)
+        if service.override_active:
+            server = _mcp_server(settings, server_name)
+            client = LocalStdioMcpClient(
+                server,
+                max_schema_chars=settings.mcp.max_schema_chars,
+                max_description_chars=settings.mcp.max_description_chars,
+                stderr_max_chars=settings.mcp.stderr_max_chars,
+            )
+            descriptors = await client.discover(settings.mcp.max_tools_per_server)
+            data = [descriptor.model_dump() for descriptor in descriptors]
+        else:
+            try:
+                data = service.tool_states(server_name)
+            except McpConfigurationError as exc:
+                return _mcp_error(exc)
         if as_json:
             _print_json(data)
         else:
             for item in data:
-                status = "IMPORTED" if item["enabled"] else item["blocked_reason"] or "BLOCKED"
+                status = item.get("state") or (
+                    "IMPORTED" if item["enabled"] else item["blocked_reason"]
+                )
                 typer.echo(
                     f"{item['remote_name']}\t{item['valhalla_name']}\t"
-                    f"{item['risk']}\t{status}\t{item['description'][:80]}"
+                    f"{item.get('risk') or '-'}\t{status}\t{item['description'][:80]}"
                 )
         return 0
 
     raise typer.Exit(asyncio.run(run()))
+
+
+@mcp_app.command("allow-tool")
+def mcp_allow_tool(
+    server_name: Annotated[str, typer.Argument(help="Configured MCP server name.")],
+    remote_name: Annotated[str, typer.Argument(help="Remote MCP tool name.")],
+    risk: Annotated[
+        str,
+        typer.Option("--risk", help="Valhalla risk classification."),
+    ] = "READ_ONLY",
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Allow one discovered MCP tool and pin its current schema hash."""
+    service = _mcp_config_service()
+    try:
+        state = service.allow_tool(server_name, remote_name, risk)
+    except McpConfigurationError as exc:
+        raise typer.Exit(_mcp_error(exc)) from exc
+    if as_json:
+        _print_json(state)
+        return
+    typer.echo("Allowed:")
+    typer.echo(f"  {state['valhalla_name']}")
+    typer.echo("risk:")
+    typer.echo(f"  {state['risk']}")
+    typer.echo("schema:")
+    typer.echo(f"  pinned {state['approved_schema_hash']}")
+
+
+@mcp_app.command("deny-tool")
+def mcp_deny_tool(
+    server_name: Annotated[str, typer.Argument(help="Configured MCP server name.")],
+    remote_name: Annotated[str, typer.Argument(help="Remote MCP tool name.")],
+) -> None:
+    """Deny one MCP tool while retaining discovery metadata."""
+    service = _mcp_config_service()
+    try:
+        service.deny_tool(server_name, remote_name)
+    except McpConfigurationError as exc:
+        raise typer.Exit(_mcp_error(exc)) from exc
+    typer.echo(f"Denied MCP tool '{remote_name}' on '{server_name}'")
 
 
 @mcp_app.command("doctor")
@@ -781,7 +932,20 @@ def mcp_doctor(
 
     async def run() -> int:
         settings = load_settings()
-        server = _mcp_server(settings, server_name)
+        service = _mcp_config_service(settings)
+        try:
+            server = service.runtime_server(server_name, require_enabled=False)
+            env_refs = [] if service.override_active else service.env_refs(server_name)
+        except McpConfigurationError as exc:
+            if as_json:
+                _print_json(
+                    {"server": server_name, "health": {"ok": False, "error_code": exc.code}}
+                )
+            else:
+                typer.echo(f"server: {server_name}")
+                typer.echo("health: FAIL")
+                typer.echo(f"error: {exc.code}", err=True)
+            return 1
         client = LocalStdioMcpClient(
             server,
             max_schema_chars=settings.mcp.max_schema_chars,
@@ -789,7 +953,19 @@ def mcp_doctor(
             stderr_max_chars=settings.mcp.stderr_max_chars,
         )
         health = await client.health()
-        data = {"server": server.name, "enabled": server.enabled, "health": health}
+        missing_env = [ref["host_source_name"] for ref in env_refs if not ref["host_set"]]
+        if missing_env:
+            health = {
+                "ok": False,
+                "error_code": "MCP_ENV_REFERENCE_MISSING",
+                "missing": missing_env,
+            }
+        data = {
+            "server": server.name,
+            "enabled": server.enabled,
+            "config_source": service.config_source,
+            "health": health,
+        }
         if as_json:
             _print_json(data)
         else:
@@ -800,6 +976,58 @@ def mcp_doctor(
         return 0 if health["ok"] else 1
 
     raise typer.Exit(asyncio.run(run()))
+
+
+@mcp_env_ref_app.command("set")
+def mcp_env_ref_set(
+    server_name: Annotated[str, typer.Argument(help="Configured MCP server name.")],
+    child_name: Annotated[str, typer.Argument(help="Child process env var name.")],
+    host_source_name: Annotated[
+        str,
+        typer.Argument(help="Host env var name to resolve at launch."),
+    ],
+) -> None:
+    """Persist an MCP env reference by variable name only."""
+    service = _mcp_config_service()
+    try:
+        service.set_env_ref(server_name, child_name, host_source_name)
+    except McpConfigurationError as exc:
+        raise typer.Exit(_mcp_error(exc)) from exc
+    state = "set" if os.environ.get(host_source_name) is not None else "missing"
+    typer.echo(f"{child_name} <- {host_source_name} ({state})")
+
+
+@mcp_env_ref_app.command("list")
+def mcp_env_ref_list(
+    server_name: Annotated[str, typer.Argument(help="Configured MCP server name.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """List MCP env references without printing secret values."""
+    service = _mcp_config_service()
+    try:
+        refs = service.env_refs(server_name)
+    except McpConfigurationError as exc:
+        raise typer.Exit(_mcp_error(exc)) from exc
+    if as_json:
+        _print_json(refs)
+        return
+    for ref in refs:
+        state = "set" if ref["host_set"] else "missing"
+        typer.echo(f"{ref['child_name']} <- {ref['host_source_name']} ({state})")
+
+
+@mcp_env_ref_app.command("remove")
+def mcp_env_ref_remove(
+    server_name: Annotated[str, typer.Argument(help="Configured MCP server name.")],
+    child_name: Annotated[str, typer.Argument(help="Child process env var name.")],
+) -> None:
+    """Remove an MCP env reference."""
+    service = _mcp_config_service()
+    try:
+        service.remove_env_ref(server_name, child_name)
+    except McpConfigurationError as exc:
+        raise typer.Exit(_mcp_error(exc)) from exc
+    typer.echo(f"Removed env reference {child_name} from {server_name}")
 
 
 @tools_app.command("run")

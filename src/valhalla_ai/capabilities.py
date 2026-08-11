@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from valhalla_ai.config import Settings
+from valhalla_ai.mcp_gateway.configuration import McpConfigurationService
 from valhalla_ai.providers.base import ChatProvider
 from valhalla_ai.storage.workspace import Workspace, WorkspaceRepository
 from valhalla_ai.tools.registry import ToolRegistry
@@ -55,7 +56,20 @@ class CapabilityService:
         tools = self.tool_registry.list()
         mutating_tools = [tool for tool in tools if tool.risk == "MUTATING"]
         mcp_tools = [tool for tool in tools if tool.backend == "mcp"]
-        mcp_servers = [server for server in self.settings.mcp.servers if server.enabled]
+        mcp_config = McpConfigurationService(self.settings)
+        mcp_servers = mcp_config.list_servers()
+        enabled_mcp_servers = [server for server in mcp_servers if server["enabled"]]
+        schema_drift = 0
+        for server in mcp_servers:
+            if server.get("config_source") != "persistent":
+                continue
+            schema_drift += len(
+                [
+                    tool
+                    for tool in mcp_config.tool_states(server["name"])
+                    if tool["state"] == "SCHEMA_CHANGED"
+                ]
+            )
         capabilities = [
             CapabilityItem(
                 key="local_inference",
@@ -171,16 +185,19 @@ class CapabilityService:
                 name="MCP",
                 state=(
                     "ENABLED"
-                    if self.settings.mcp.enabled and mcp_servers and mcp_tools
+                    if enabled_mcp_servers and mcp_tools
                     else "DISABLED"
-                    if not self.settings.mcp.enabled
+                    if not mcp_servers
                     else "UNAVAILABLE"
                 ),
-                enabled=self.settings.mcp.enabled,
-                available=self.settings.mcp.enabled and bool(mcp_servers) and bool(mcp_tools),
+                enabled=bool(enabled_mcp_servers),
+                available=bool(enabled_mcp_servers) and bool(mcp_tools),
                 details={
-                    "local_stdio_servers": len(mcp_servers),
+                    "servers": len(mcp_servers),
+                    "enabled": len(enabled_mcp_servers),
                     "imported_tools": len(mcp_tools),
+                    "schema_drift": schema_drift,
+                    "config_source": mcp_config.config_source,
                     "remote_http": "NOT_IMPLEMENTED",
                 },
             ),

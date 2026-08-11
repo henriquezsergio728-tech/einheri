@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 from valhalla_ai.config import McpServerConfig, Settings
 from valhalla_ai.mcp_gateway.client import LocalStdioMcpClient, McpClientError
+from valhalla_ai.mcp_gateway.configuration import McpConfigurationService
 from valhalla_ai.mcp_gateway.models import import_by_remote
 from valhalla_ai.tools.models import (
     ToolDefinition,
@@ -22,10 +23,18 @@ class McpToolInput(BaseModel):
 
 
 async def import_mcp_tools(settings: Settings, registry: ToolRegistry) -> list[str]:
-    if not settings.mcp.enabled:
-        return []
     imported: list[str] = []
     native_names = {spec.name for spec in registry.list()}
+    config_service = McpConfigurationService(settings)
+    if not config_service.override_active:
+        for server, descriptor in config_service.importable_tools():
+            if descriptor.valhalla_name in native_names or registry.get(descriptor.valhalla_name):
+                continue
+            registry.register(_definition(settings, server, descriptor.remote_name, descriptor))
+            imported.append(descriptor.valhalla_name)
+        return imported
+    if not settings.mcp.enabled:
+        return []
     for server in settings.mcp.servers:
         if not server.enabled:
             continue

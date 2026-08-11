@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
-import sysconfig
 from pathlib import Path
 
 import pytest
@@ -12,6 +12,10 @@ from valhalla_ai.api.schemas import ChatMessage, ChatRequest, Usage
 from valhalla_ai.config import Settings
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.mcp_gateway.client import LocalStdioMcpClient, McpClientError
+from valhalla_ai.mcp_gateway.configuration import (
+    McpConfigurationError,
+    McpConfigurationService,
+)
 from valhalla_ai.mcp_gateway.tools import import_mcp_tools
 from valhalla_ai.orchestration.service import OrchestrationService
 from valhalla_ai.providers.base import ProviderChatRequest, ProviderChatResponse, ProviderToolCall
@@ -29,11 +33,16 @@ def _server_script() -> Path:
     return Path(__file__).resolve().parents[1] / "fixtures" / "mcp" / "demo_server.py"
 
 
+def _project_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
 def _python_command() -> str:
-    candidate = Path(sys.prefix) / "bin" / "python3"
-    if candidate.exists():
-        return candidate.as_posix()
-    return sys.executable
+    return "uv"
+
+
+def _server_args() -> list[str]:
+    return ["run", "python", _server_script().as_posix()]
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -46,8 +55,8 @@ def _settings(tmp_path: Path) -> Settings:
                     "name": "demo",
                     "transport": "stdio",
                     "command": _python_command(),
-                    "args": [_server_script().as_posix()],
-                    "env": {"PYTHONPATH": sysconfig.get_paths()["purelib"]},
+                    "args": _server_args(),
+                    "cwd": _project_root(),
                     "tools": [
                         {"remote_name": "add", "risk": "READ_ONLY"},
                         {"remote_name": "echo", "risk": "READ_ONLY"},
@@ -56,6 +65,10 @@ def _settings(tmp_path: Path) -> Settings:
             ],
         },
     )
+
+
+def _persistent_settings(tmp_path: Path) -> Settings:
+    return Settings(storage={"database_path": tmp_path / "persistent.db"})
 
 
 async def _executor(settings: Settings, provider: FakeProvider) -> ToolExecutor:
@@ -78,6 +91,22 @@ async def _executor(settings: Settings, provider: FakeProvider) -> ToolExecutor:
         timeout_seconds=settings.tools.timeout_seconds,
         result_max_chars=settings.tools.result_max_chars,
     )
+
+
+async def _persistent_registry(settings: Settings, provider: FakeProvider):
+    knowledge = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    registry = build_tool_registry(
+        settings,
+        WorkspaceRepository(settings.storage.database_path),
+        knowledge,
+        provider,
+    )
+    await import_mcp_tools(settings, registry)
+    return registry
 
 
 def test_mcp_config_rejects_remote_urls_and_duplicates(tmp_path):
@@ -108,6 +137,142 @@ def test_mcp_config_rejects_remote_urls_and_duplicates(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_persistent_mcp_lifecycle_restart_and_disable(tmp_path):
+    settings = _persistent_settings(tmp_path)
+    service = McpConfigurationService(settings)
+
+    server = service.add_server(
+        "demo", _python_command(), _server_args(), _project_root().as_posix()
+    )
+    assert server["enabled"] is False
+    assert Path(server["command"]).is_absolute()
+    assert service.tool_states("demo") == []
+
+    states = await service.refresh("demo")
+    by_name = {state["remote_name"]: state for state in states}
+    assert by_name["add"]["state"] == "BLOCKED"
+    assert by_name["new_unconfigured"]["state"] == "BLOCKED"
+
+    allowed = service.allow_tool("demo", "add", "READ_ONLY")
+    assert allowed["state"] == "SERVER_DISABLED"
+    service.set_enabled("demo", True)
+
+    provider = FakeProvider()
+    registry = await _persistent_registry(settings, provider)
+    assert registry.get("mcp.demo.add") is not None
+    assert registry.get("mcp.demo.new_unconfigured") is None
+
+    restarted = McpConfigurationService(_persistent_settings(tmp_path))
+    assert restarted.inspect_server("demo")["enabled"] is True
+    restarted_registry = await _persistent_registry(_persistent_settings(tmp_path), FakeProvider())
+    assert restarted_registry.get("mcp.demo.add") is not None
+
+    service.set_enabled("demo", False)
+    disabled_registry = await _persistent_registry(settings, FakeProvider())
+    assert disabled_registry.get("mcp.demo.add") is None
+    assert service.tool_states("demo")[0]["state"] == "SERVER_DISABLED"
+
+    service.set_enabled("demo", True)
+    reenabled_registry = await _persistent_registry(settings, FakeProvider())
+    assert reenabled_registry.get("mcp.demo.add") is not None
+
+
+@pytest.mark.asyncio
+async def test_persistent_mcp_direct_execution_uses_cached_schema(tmp_path):
+    settings = _persistent_settings(tmp_path)
+    service = McpConfigurationService(settings)
+    service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
+    await service.refresh("demo")
+    service.allow_tool("demo", "add", "READ_ONLY")
+    service.set_enabled("demo", True)
+    executor = await _executor(settings, FakeProvider())
+
+    result = await executor.execute(
+        ToolInvocation(
+            tool_call_id="mcp-add-persistent",
+            name="mcp.demo.add",
+            arguments={"a": 37, "b": 58},
+        ),
+        ToolExecutionContext(
+            request_id="req-mcp-persistent",
+            tool_call_id="mcp-add-persistent",
+            sensitivity="private",
+            execution_mode="local_only",
+            caller_cwd=tmp_path,
+        ),
+        tools_enabled=True,
+    )
+
+    assert result.status.value == "succeeded"
+    assert result.content["content"][0]["text"] == "95"
+
+
+@pytest.mark.asyncio
+async def test_persistent_mcp_schema_drift_blocks_until_reallowed(tmp_path, monkeypatch):
+    monkeypatch.setenv("MCP_TEST_SCHEMA_VERSION", "A")
+    settings = _persistent_settings(tmp_path)
+    service = McpConfigurationService(settings)
+    service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
+    service.set_env_ref("demo", "MCP_DEMO_SCHEMA_VERSION", "MCP_TEST_SCHEMA_VERSION")
+    await service.refresh("demo")
+    allowed = service.allow_tool("demo", "add", "READ_ONLY")
+    service.set_enabled("demo", True)
+    original_hash = allowed["approved_schema_hash"]
+    assert (await _persistent_registry(settings, FakeProvider())).get("mcp.demo.add") is not None
+
+    monkeypatch.setenv("MCP_TEST_SCHEMA_VERSION", "B")
+    await service.refresh("demo")
+    drifted = {state["remote_name"]: state for state in service.tool_states("demo")}
+    assert drifted["add"]["state"] == "SCHEMA_CHANGED"
+    assert drifted["add"]["schema_hash"] != original_hash
+    assert (await _persistent_registry(settings, FakeProvider())).get("mcp.demo.add") is None
+
+    reallowed = service.allow_tool("demo", "add", "READ_ONLY")
+    assert reallowed["state"] == "ALLOWED"
+    assert reallowed["approved_schema_hash"] != original_hash
+    assert (await _persistent_registry(settings, FakeProvider())).get("mcp.demo.add") is not None
+
+
+@pytest.mark.asyncio
+async def test_persistent_mcp_missing_tool_and_secret_env_ref(tmp_path, monkeypatch):
+    monkeypatch.setenv("MCP_TEST_TOOL_SET", "normal")
+    monkeypatch.setenv("VALHALLA_SECRET_SOURCE", "SUPER_SECRET_MCP_TEST_VALUE")
+    settings = _persistent_settings(tmp_path)
+    service = McpConfigurationService(settings)
+    service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
+    service.set_env_ref("demo", "MCP_DEMO_TOOL_SET", "MCP_TEST_TOOL_SET")
+    service.set_env_ref("demo", "CHILD_SECRET", "VALHALLA_SECRET_SOURCE")
+    await service.refresh("demo")
+    service.allow_tool("demo", "add", "READ_ONLY")
+    service.set_enabled("demo", True)
+
+    monkeypatch.setenv("MCP_TEST_TOOL_SET", "missing_add")
+    await service.refresh("demo")
+    states = {state["remote_name"]: state for state in service.tool_states("demo")}
+    assert states["add"]["state"] == "MISSING"
+    assert (await _persistent_registry(settings, FakeProvider())).get("mcp.demo.add") is None
+
+    database_bytes = settings.storage.database_path.read_bytes()
+    assert b"SUPER_SECRET_MCP_TEST_VALUE" not in database_bytes
+    assert b"VALHALLA_SECRET_SOURCE" in database_bytes
+
+
+def test_persistent_mcp_env_override_refuses_mutation(tmp_path, monkeypatch):
+    settings = _persistent_settings(tmp_path)
+    monkeypatch.setenv("VALHALLA_AI_MCP_SERVERS_JSON", "[]")
+    service = McpConfigurationService(settings)
+
+    assert service.config_source == "environment_override"
+    with pytest.raises(McpConfigurationError) as exc_info:
+        service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
+
+    assert exc_info.value.code == "MCP_CONFIG_OVERRIDE_ACTIVE"
+    with sqlite3.connect(settings.storage.database_path) as connection:
+        count = connection.execute("SELECT count(*) FROM mcp_servers").fetchone()[0]
+    assert count == 0
+
+
+@pytest.mark.asyncio
 async def test_mcp_discovery_allowlist_and_malicious_description(tmp_path):
     settings = _settings(tmp_path)
     server = settings.mcp.servers[0]
@@ -130,7 +295,8 @@ async def test_mcp_discovery_allowlist_and_malicious_description(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_mcp_direct_execution_uses_valhalla_executor_and_audit(tmp_path):
+async def test_mcp_direct_execution_uses_valhalla_executor_and_audit(tmp_path, monkeypatch):
+    monkeypatch.setenv("VALHALLA_AI_MCP_SERVERS_JSON", "test-override")
     settings = _settings(tmp_path)
     provider = FakeProvider()
     executor = await _executor(settings, provider)
@@ -259,7 +425,8 @@ class McpCallingProvider(FakeProvider):
 
 
 @pytest.mark.asyncio
-async def test_model_driven_mcp_round_trip_with_fake_provider(tmp_path):
+async def test_model_driven_mcp_round_trip_with_fake_provider(tmp_path, monkeypatch):
+    monkeypatch.setenv("VALHALLA_AI_MCP_SERVERS_JSON", "test-override")
     settings = _settings(tmp_path)
     provider = McpCallingProvider()
     knowledge = KnowledgeService(

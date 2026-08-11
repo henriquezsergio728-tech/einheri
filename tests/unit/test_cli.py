@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import subprocess
-import sys
-import sysconfig
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -187,7 +185,6 @@ def _settings(tmp_path: Path) -> Settings:
 
 def _mcp_settings(tmp_path: Path) -> Settings:
     server = Path(__file__).resolve().parents[1] / "fixtures" / "mcp" / "demo_server.py"
-    python = Path(sys.prefix) / "bin" / "python3"
     return Settings(
         storage={"database_path": tmp_path / "ai.db"},
         mcp={
@@ -195,9 +192,9 @@ def _mcp_settings(tmp_path: Path) -> Settings:
             "servers": [
                 {
                     "name": "demo",
-                    "command": python.as_posix() if python.exists() else sys.executable,
-                    "args": [server.as_posix()],
-                    "env": {"PYTHONPATH": sysconfig.get_paths()["purelib"]},
+                    "command": "uv",
+                    "args": ["run", "python", server.as_posix()],
+                    "cwd": Path(__file__).resolve().parents[2],
                     "tools": [{"remote_name": "add", "risk": "READ_ONLY"}],
                 }
             ],
@@ -275,6 +272,7 @@ def test_cli_git_commands(monkeypatch, tmp_path):
 def test_cli_mcp_operator_commands(monkeypatch, tmp_path):
     settings = _mcp_settings(tmp_path)
     monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+    monkeypatch.setenv("VALHALLA_AI_MCP_SERVERS_JSON", "test-override")
 
     listed = CliRunner().invoke(cli_main.app, ["mcp", "list"])
     inspected = CliRunner().invoke(cli_main.app, ["mcp", "inspect", "demo"])
@@ -282,13 +280,66 @@ def test_cli_mcp_operator_commands(monkeypatch, tmp_path):
     doctor = CliRunner().invoke(cli_main.app, ["mcp", "doctor", "demo"])
 
     assert listed.exit_code == 0
-    assert "demo\tstdio" in listed.output
+    assert "config_source: environment_override" in listed.output
+    assert "demo\tenabled\ttools=1" in listed.output
     assert inspected.exit_code == 0
     assert "command:" in inspected.output
-    assert "add\tREAD_ONLY" in inspected.output
+    assert "config_source" not in inspected.output
+    assert "allowed tools: 1" in inspected.output
     assert tools.exit_code == 0
     assert "add\tmcp.demo.add\tREAD_ONLY\tIMPORTED" in tools.output
     assert "new_unconfigured" in tools.output
     assert "UNCONFIGURED" in tools.output
     assert doctor.exit_code == 0
     assert "health: PASS" in doctor.output
+
+
+def test_cli_mcp_persistent_lifecycle(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    server = Path(__file__).resolve().parents[1] / "fixtures" / "mcp" / "demo_server.py"
+    project_root = Path(__file__).resolve().parents[2]
+    runner = CliRunner()
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+    monkeypatch.delenv("VALHALLA_AI_MCP_SERVERS_JSON", raising=False)
+
+    added = runner.invoke(
+        cli_main.app,
+        [
+            "mcp",
+            "add",
+            "demo",
+            "--command",
+            "uv",
+            "--arg",
+            "run",
+            "--arg",
+            "python",
+            "--arg",
+            server.as_posix(),
+            "--cwd",
+            project_root.as_posix(),
+        ],
+    )
+    listed = runner.invoke(cli_main.app, ["mcp", "list"])
+    refreshed = runner.invoke(cli_main.app, ["mcp", "refresh", "demo"])
+    allowed = runner.invoke(cli_main.app, ["mcp", "allow-tool", "demo", "add"])
+    enabled = runner.invoke(cli_main.app, ["mcp", "enable", "demo"])
+    tools = runner.invoke(cli_main.app, ["mcp", "tools", "demo"])
+    disabled = runner.invoke(cli_main.app, ["mcp", "disable", "demo"])
+    removed = runner.invoke(cli_main.app, ["mcp", "remove", "demo", "--yes"])
+
+    assert added.exit_code == 0
+    assert "state: disabled" in added.output
+    assert listed.exit_code == 0
+    assert "config_source: persistent" in listed.output
+    assert "demo\tdisabled" in listed.output
+    assert refreshed.exit_code == 0
+    assert "add\tBLOCKED" in refreshed.output
+    assert allowed.exit_code == 0
+    assert "mcp.demo.add" in allowed.output
+    assert enabled.exit_code == 0
+    assert tools.exit_code == 0
+    assert "add\tmcp.demo.add\tREAD_ONLY\tALLOWED" in tools.output
+    assert disabled.exit_code == 0
+    assert removed.exit_code == 0
+    assert "configuration only" in removed.output

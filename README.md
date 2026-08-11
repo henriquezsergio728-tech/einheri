@@ -34,7 +34,9 @@ Ollama on localhost
 
 Implemented: local Ollama chat, deterministic routing, structured-output helper, FastAPI, CLI, SQLite telemetry, readiness checks, scripts, and offline mocked tests.
 
-Deferred: web search, chat-time RAG injection, external vector databases, long-term memory, MCP, tool execution, shell/filesystem access, autonomous agents, Open WebUI, authentication, and multi-tenancy.
+Deferred in early phases: web search, external vector databases, long-term
+memory, arbitrary shell/filesystem access, autonomous agents, Open WebUI,
+authentication, and multi-tenancy.
 
 ## Phase 3A Knowledge Foundation
 
@@ -323,8 +325,10 @@ val ai inspect workspace
 val ai git status
 val ai git diff --stat
 val ai git log --limit 5
-val ai mcp list
-val ai mcp inspect demo
+val ai mcp add demo --command /path/to/server --arg "--stdio"
+val ai mcp refresh demo
+val ai mcp allow-tool demo tool_name --risk READ_ONLY
+val ai mcp enable demo
 val ai mcp tools demo
 val ai tools list
 val ai tools run workspace.info
@@ -347,8 +351,7 @@ workspace files, but shared workspace path policy denies sensitive files,
 absolute paths, parent traversal, binary files, and symlink escapes. Git tools
 use a dedicated allowlisted adapter, not generic shell execution. Tool results
 never create independent permission to use cloud models, and Phase 4 does not
-add filesystem mutation, arbitrary subprocesses, MCP, agents, or auto-update
-behavior.
+add arbitrary subprocesses, agents, or auto-update behavior.
 
 Phase 4C adds one controlled mutating tool: `workspace.patch`. It is not exposed
 by `--tools` alone. The host/client must explicitly pass `--allow-mutations`,
@@ -370,19 +373,41 @@ execution audit rows store metadata such as hashes, path, status, timing, and
 line counts; they do not store raw prompts, file contents, or patch bodies.
 
 Phase 4D makes Valhalla an MCP host/client for explicitly configured local stdio
-MCP servers. MCP is an interoperability boundary, not an authorization boundary:
-server tool names, descriptions, annotations, schemas, and results are treated
-as untrusted data. Discovery does not import tools by itself. Operators must
-configure each server and allowlist each imported tool with a Valhalla risk
-classification. Imported tools appear in the normal tool registry as
-`mcp.<server>.<tool>` and still pass through policy, limits, audit, and the
-existing approval model.
+MCP servers. Phase 4E stores normal MCP configuration durably in SQLite so a
+configured server survives new shells and service restarts without relying on a
+long environment JSON blob. MCP is an interoperability boundary, not an
+authorization boundary: server tool names, descriptions, annotations, schemas,
+and results are treated as untrusted data. Discovery does not import tools by
+itself. Operators must refresh discovery, allowlist each imported tool with a
+Valhalla `READ_ONLY` risk classification, and enable the server before the tool
+appears in the normal registry as `mcp.<server>.<tool>`.
 
-Phase 4D intentionally supports local stdio MCP only. Remote HTTP MCP, OAuth,
-SSE, and exposing Valhalla itself as an MCP server are deferred. The model cannot
-choose MCP executables, argv, cwd, or environment; those come only from operator
-configuration. MCP subprocesses receive a minimal environment plus explicitly
-configured values, not the full host environment.
+```bash
+val ai mcp add demo --command /absolute/mcp-server --arg "--stdio"
+val ai mcp refresh demo
+val ai mcp allow-tool demo add --risk READ_ONLY
+val ai mcp enable demo
+val ai tools run mcp.demo.add '{"a":37,"b":58}'
+```
+
+Persistent MCP state records command identity, argv, cwd, discovery snapshots,
+schema hashes, allowlist decisions, enabled state, and environment variable
+references. It does not store secret values. Use env refs to pass selected host
+variables by name at launch time:
+
+```bash
+val ai mcp env-ref set demo API_TOKEN VALHALLA_DEMO_API_TOKEN
+val ai mcp env-ref list demo
+```
+
+If `VALHALLA_AI_MCP_SERVERS_JSON` is set, it remains an explicit ephemeral
+override for tests and experiments. While that override is active, persistent
+MCP mutation commands fail with `MCP_CONFIG_OVERRIDE_ACTIVE` instead of writing
+to SQLite. Phase 4E intentionally supports local stdio MCP only. Remote HTTP
+MCP, OAuth, SSE, and exposing Valhalla itself as an MCP server are deferred. The
+model cannot choose MCP executables, argv, cwd, or environment; those come only
+from operator configuration. MCP subprocesses receive a minimal environment plus
+explicitly configured values, not the full host environment.
 
 Tool controls are configured with `VALHALLA_AI_TOOLS_ENABLED`,
 `VALHALLA_AI_MAX_TOOL_CALLS_PER_REQUEST`,

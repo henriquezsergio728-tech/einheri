@@ -245,6 +245,54 @@ CREATE TABLE IF NOT EXISTS tool_approvals (
 
 CREATE INDEX IF NOT EXISTS idx_tool_approvals_state
 ON tool_approvals(state, expires_at);
+
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  server_id text PRIMARY KEY,
+  name text NOT NULL UNIQUE,
+  transport text NOT NULL,
+  enabled integer NOT NULL DEFAULT 0,
+  command text NOT NULL,
+  args_json text NOT NULL DEFAULT '[]',
+  cwd text,
+  startup_timeout_seconds real NOT NULL,
+  call_timeout_seconds real NOT NULL,
+  created_at text NOT NULL,
+  updated_at text NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_discovered_tools (
+  server_id text NOT NULL,
+  remote_name text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  input_schema_json text NOT NULL DEFAULT '{}',
+  schema_hash text NOT NULL,
+  last_seen_at text NOT NULL,
+  PRIMARY KEY(server_id, remote_name),
+  FOREIGN KEY(server_id) REFERENCES mcp_servers(server_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mcp_tool_policies (
+  server_id text NOT NULL,
+  remote_name text NOT NULL,
+  enabled integer NOT NULL DEFAULT 0,
+  risk text NOT NULL,
+  workspace_required integer NOT NULL DEFAULT 0,
+  approved_schema_hash text NOT NULL,
+  created_at text NOT NULL,
+  updated_at text NOT NULL,
+  PRIMARY KEY(server_id, remote_name),
+  FOREIGN KEY(server_id) REFERENCES mcp_servers(server_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mcp_env_refs (
+  server_id text NOT NULL,
+  child_name text NOT NULL,
+  host_source_name text NOT NULL,
+  created_at text NOT NULL,
+  updated_at text NOT NULL,
+  PRIMARY KEY(server_id, child_name),
+  FOREIGN KEY(server_id) REFERENCES mcp_servers(server_id) ON DELETE CASCADE
+);
 """
 
 
