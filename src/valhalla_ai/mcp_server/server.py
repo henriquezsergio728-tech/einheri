@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import ipaddress
+import sys
 from dataclasses import dataclass
 
 import anyio
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 
 from valhalla_ai.config import Settings
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.mcp_server.adapter import build_mcp_tool
+from valhalla_ai.mcp_server.auth import McpServerAuthConfigError, build_token_verifier
 from valhalla_ai.mcp_server.exports import McpServerExportService
 from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.storage.knowledge import KnowledgeRepository
@@ -32,6 +37,10 @@ class McpServerRuntime:
         await self.provider.close()
 
 
+class McpServerHttpConfigError(ValueError):
+    pass
+
+
 def build_native_registry(settings: Settings) -> tuple[ToolRegistry, OllamaProvider]:
     provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
     knowledge = KnowledgeService(
@@ -48,7 +57,14 @@ def build_native_registry(settings: Settings) -> tuple[ToolRegistry, OllamaProvi
     return registry, provider
 
 
-def build_runtime(settings: Settings, workspace_ref: str) -> McpServerRuntime:
+def build_runtime(
+    settings: Settings,
+    workspace_ref: str,
+    *,
+    transport: str = "stdio",
+    auth_settings: AuthSettings | None = None,
+    max_concurrent_tool_calls: int | None = None,
+) -> McpServerRuntime:
     workspace = WorkspaceRepository(settings.storage.database_path).get_workspace(workspace_ref)
     registry, provider = build_native_registry(settings)
     executor = ToolExecutor(
@@ -64,9 +80,23 @@ def build_runtime(settings: Settings, workspace_ref: str) -> McpServerRuntime:
         McpServerExportRepository(settings.storage.database_path),
         registry,
     )
-    server = MCPServer("valhalla-ai-mcp-server")
+    token_verifier = build_token_verifier(settings) if auth_settings else None
+    server = MCPServer(
+        "valhalla-ai-mcp-server",
+        auth=auth_settings,
+        token_verifier=token_verifier,
+    )
+    concurrency_limiter = (
+        anyio.Semaphore(max_concurrent_tool_calls) if max_concurrent_tool_calls else None
+    )
     for definition in export_service.exported_definitions():
-        tool = build_mcp_tool(definition, executor, workspace)
+        tool = build_mcp_tool(
+            definition,
+            executor,
+            workspace,
+            transport=transport,
+            concurrency_limiter=concurrency_limiter,
+        )
         # The SDK owns stdio framing; Valhalla supplies a prebuilt tool to preserve its schema.
         server._tool_manager._tools[tool.name] = tool
     return McpServerRuntime(
@@ -79,8 +109,145 @@ def build_runtime(settings: Settings, workspace_ref: str) -> McpServerRuntime:
 
 
 def run_stdio(settings: Settings, workspace_ref: str) -> None:
-    runtime = build_runtime(settings, workspace_ref)
+    runtime = build_runtime(settings, workspace_ref, transport="stdio")
     try:
         anyio.run(runtime.server.run_stdio_async, backend="asyncio")
     finally:
         anyio.run(runtime.close)
+
+
+def run_streamable_http(
+    settings: Settings,
+    workspace_ref: str,
+    *,
+    host: str,
+    port: int,
+    allow_remote: bool = False,
+) -> None:
+    validate_http_bind(settings, host, allow_remote=allow_remote)
+    auth_settings = _auth_settings(settings)
+    transport_security = _transport_security(settings, host, port)
+    runtime = build_runtime(
+        settings,
+        workspace_ref,
+        transport="streamable_http",
+        auth_settings=auth_settings,
+        max_concurrent_tool_calls=settings.mcp_server_auth.max_concurrent_tool_calls,
+    )
+    try:
+        print(
+            _startup_line(settings, host, port, auth_settings is not None, allow_remote),
+            file=sys.stderr,
+            flush=True,
+        )
+
+        async def serve() -> None:
+            await runtime.server.run_streamable_http_async(
+                host=host,
+                port=port,
+                streamable_http_path="/mcp",
+                json_response=True,
+                stateless_http=True,
+                max_request_body_size=settings.mcp_server_auth.max_request_body_bytes,
+                transport_security=transport_security,
+            )
+
+        anyio.run(serve, backend="asyncio")
+    finally:
+        anyio.run(runtime.close)
+
+
+def streamable_http_app(settings: Settings, workspace_ref: str, *, host: str, port: int):
+    auth_settings = _auth_settings(settings)
+    transport_security = _transport_security(settings, host, port)
+    runtime = build_runtime(
+        settings,
+        workspace_ref,
+        transport="streamable_http",
+        auth_settings=auth_settings,
+        max_concurrent_tool_calls=settings.mcp_server_auth.max_concurrent_tool_calls,
+    )
+    return runtime.server.streamable_http_app(
+        streamable_http_path="/mcp",
+        json_response=True,
+        stateless_http=True,
+        max_request_body_size=settings.mcp_server_auth.max_request_body_bytes,
+        transport_security=transport_security,
+        host=host,
+    )
+
+
+def validate_http_bind(settings: Settings, host: str, *, allow_remote: bool) -> None:
+    remote = not _is_loopback(host)
+    if not remote:
+        return
+    if not settings.mcp_server_auth.enabled:
+        raise McpServerHttpConfigError("MCP_SERVER_REMOTE_BIND_REQUIRES_AUTH")
+    if not allow_remote:
+        raise McpServerHttpConfigError("MCP_SERVER_REMOTE_BIND_REQUIRES_ALLOW_REMOTE")
+    build_token_verifier(settings)
+
+
+def _auth_settings(settings: Settings) -> AuthSettings | None:
+    auth = settings.mcp_server_auth
+    if not auth.enabled:
+        return None
+    try:
+        build_token_verifier(settings)
+    except McpServerAuthConfigError:
+        raise
+    return AuthSettings(
+        issuer_url=auth.issuer_url,
+        resource_server_url=auth.resource_url,
+        required_scopes=auth.required_scopes,
+    )
+
+
+def _transport_security(settings: Settings, host: str, port: int) -> TransportSecuritySettings:
+    configured_hosts = settings.mcp_server_auth.allowed_hosts
+    configured_origins = settings.mcp_server_auth.allowed_origins
+    allowed_hosts = list(configured_hosts or _default_allowed_hosts(host, port))
+    allowed_origins = list(configured_origins or _default_allowed_origins(host, port))
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
+    )
+
+
+def _default_allowed_hosts(host: str, port: int) -> list[str]:
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+    return [f"{host}:{port}"]
+
+
+def _default_allowed_origins(host: str, port: int) -> list[str]:
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
+    return [f"https://{host}:{port}"]
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback
+
+
+def _startup_line(
+    settings: Settings,
+    host: str,
+    port: int,
+    auth_enabled: bool,
+    allow_remote: bool,
+) -> str:
+    tls_note = "tls=external-required" if not _is_loopback(host) else "tls=dev-loopback"
+    scopes = ",".join(settings.mcp_server_auth.required_scopes)
+    return (
+        f"transport=streamable_http path=/mcp host={host} port={port} "
+        f"stateless=true json_response=true auth={str(auth_enabled).lower()} "
+        f"allow_remote={str(allow_remote).lower()} scopes={scopes} {tls_note}"
+    )

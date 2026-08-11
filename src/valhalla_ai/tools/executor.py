@@ -68,7 +68,7 @@ class ToolExecutor:
             tools_enabled=tools_enabled,
             allow_mutations=allow_mutations,
         )
-        input_metadata = _input_metadata(invocation.arguments)
+        input_metadata = _input_metadata(invocation.arguments) | _context_metadata(context)
         if decision.status == ToolPolicyStatus.DENIED:
             result = ToolResult(
                 tool_call_id=invocation.tool_call_id,
@@ -200,7 +200,7 @@ class ToolExecutor:
             started,
             False,
             "not_required",
-            _input_metadata(invocation.arguments),
+            _input_metadata(invocation.arguments) | _context_metadata(context),
         )
         return result
 
@@ -513,6 +513,17 @@ def _input_metadata(arguments: dict[str, Any]) -> dict[str, Any]:
         "field_count": len(arguments),
         "fields": {key: type(value).__name__ for key, value in sorted(arguments.items())},
     }
+
+
+def _context_metadata(context: ToolExecutionContext) -> dict[str, Any]:
+    metadata: dict[str, Any] = {
+        "caller": context.caller,
+        "transport": context.transport,
+        "authenticated": context.authenticated,
+    }
+    if context.client_identity:
+        metadata["client_identity"] = context.client_identity
+    return metadata
 
 
 def _result_metadata(result: ToolResult) -> dict[str, Any]:

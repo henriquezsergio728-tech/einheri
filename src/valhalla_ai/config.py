@@ -323,6 +323,29 @@ class McpConfig(BaseModel):
         return self
 
 
+class McpServerAuthConfig(BaseModel):
+    enabled: bool = False
+    issuer_url: HttpUrl | None = None
+    resource_url: HttpUrl | None = None
+    required_scopes: list[str] = Field(default_factory=lambda: ["mcp:read"])
+    jwt_hs256_secret_env: str | None = None
+    allowed_origins: list[str] = Field(default_factory=list)
+    allowed_hosts: list[str] = Field(default_factory=list)
+    max_request_body_bytes: int = Field(default=262144, ge=1024, le=4_194_304)
+    max_concurrent_tool_calls: int = Field(default=8, ge=1, le=64)
+
+    @model_validator(mode="after")
+    def validate_auth_config(self) -> McpServerAuthConfig:
+        if self.enabled:
+            if self.issuer_url is None:
+                raise ValueError("MCP server auth requires issuer_url")
+            if self.resource_url is None:
+                raise ValueError("MCP server auth requires resource_url")
+            if not self.required_scopes:
+                raise ValueError("MCP server auth requires at least one scope")
+        return self
+
+
 class Settings(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8090, ge=1, le=65535)
@@ -340,6 +363,7 @@ class Settings(BaseModel):
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
     tools: ToolConfig = Field(default_factory=ToolConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
+    mcp_server_auth: McpServerAuthConfig = Field(default_factory=McpServerAuthConfig)
 
     @field_validator("profile")
     @classmethod
@@ -593,6 +617,30 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         import json
 
         merged.setdefault("mcp", {})["servers"] = json.loads(value)
+    if value := env.get("VALHALLA_AI_MCP_SERVER_AUTH_ENABLED"):
+        merged.setdefault("mcp_server_auth", {})["enabled"] = _parse_scalar(value)
+    if value := env.get("VALHALLA_AI_MCP_SERVER_ISSUER_URL"):
+        merged.setdefault("mcp_server_auth", {})["issuer_url"] = value
+    if value := env.get("VALHALLA_AI_MCP_SERVER_RESOURCE_URL"):
+        merged.setdefault("mcp_server_auth", {})["resource_url"] = value
+    if value := env.get("VALHALLA_AI_MCP_SERVER_REQUIRED_SCOPES"):
+        merged.setdefault("mcp_server_auth", {})["required_scopes"] = [
+            item.strip() for item in value.split(",") if item.strip()
+        ]
+    if value := env.get("VALHALLA_AI_MCP_SERVER_JWT_HS256_SECRET_ENV"):
+        merged.setdefault("mcp_server_auth", {})["jwt_hs256_secret_env"] = value
+    if value := env.get("VALHALLA_AI_MCP_SERVER_ALLOWED_ORIGINS"):
+        merged.setdefault("mcp_server_auth", {})["allowed_origins"] = [
+            item.strip() for item in value.split(",") if item.strip()
+        ]
+    if value := env.get("VALHALLA_AI_MCP_SERVER_ALLOWED_HOSTS"):
+        merged.setdefault("mcp_server_auth", {})["allowed_hosts"] = [
+            item.strip() for item in value.split(",") if item.strip()
+        ]
+    if value := env.get("VALHALLA_AI_MCP_SERVER_MAX_BODY_BYTES"):
+        merged.setdefault("mcp_server_auth", {})["max_request_body_bytes"] = int(value)
+    if value := env.get("VALHALLA_AI_MCP_SERVER_MAX_CONCURRENT_TOOL_CALLS"):
+        merged.setdefault("mcp_server_auth", {})["max_concurrent_tool_calls"] = int(value)
     return merged
 
 

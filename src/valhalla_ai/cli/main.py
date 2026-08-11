@@ -25,7 +25,13 @@ from valhalla_ai.mcp_gateway.configuration import (
 )
 from valhalla_ai.mcp_gateway.tools import import_mcp_tools
 from valhalla_ai.mcp_server.exports import McpServerExportError, McpServerExportService
-from valhalla_ai.mcp_server.server import build_native_registry, run_stdio
+from valhalla_ai.mcp_server.server import (
+    McpServerHttpConfigError,
+    build_native_registry,
+    run_stdio,
+    run_streamable_http,
+    validate_http_bind,
+)
 from valhalla_ai.orchestration.router import DeterministicRouter
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
 from valhalla_ai.providers.litellm import LiteLLMProvider
@@ -785,6 +791,15 @@ def mcp_server_doctor(
         str | None,
         typer.Option("--workspace", help="Registered workspace name, id, or canonical root."),
     ] = None,
+    transport: Annotated[
+        str,
+        typer.Option("--transport", help="Transport to check: stdio or http."),
+    ] = "stdio",
+    host: Annotated[str, typer.Option("--host", help="HTTP bind host to validate.")] = "127.0.0.1",
+    allow_remote: Annotated[
+        bool,
+        typer.Option("--allow-remote", help="Acknowledge non-loopback HTTP bind."),
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Check inbound MCP server readiness without launching a server or model."""
@@ -837,14 +852,39 @@ def mcp_server_doctor(
         }
         if invalid:
             ok = False
+        if transport == "http":
+            auth = settings.mcp_server_auth
+            checks["http"] = {
+                "stateless": True,
+                "json_response": True,
+                "auth_enabled": auth.enabled,
+                "resource_url": str(auth.resource_url) if auth.resource_url else None,
+                "issuer_url": str(auth.issuer_url) if auth.issuer_url else None,
+                "required_scopes": auth.required_scopes,
+                "max_request_body_bytes": auth.max_request_body_bytes,
+            }
+            try:
+                validate_http_bind(settings, host, allow_remote=allow_remote)
+                checks["http_bind"] = {"ok": True, "host": host, "allow_remote": allow_remote}
+            except (McpServerHttpConfigError, ValueError) as exc:
+                checks["http_bind"] = {
+                    "ok": False,
+                    "host": host,
+                    "allow_remote": allow_remote,
+                    "error_code": str(exc),
+                }
+                ok = False
+        elif transport != "stdio":
+            checks["transport"] = {"ok": False, "error_code": "UNKNOWN_TRANSPORT"}
+            ok = False
     finally:
         asyncio.run(provider.close())
-    data = {"ok": ok, "transport": "stdio", "cloud": False, "checks": checks}
+    data = {"ok": ok, "transport": transport, "cloud": False, "checks": checks}
     if as_json:
         _print_json(data)
     else:
         typer.echo(f"health: {'OK' if ok else 'FAIL'}")
-        typer.echo("transport: stdio")
+        typer.echo(f"transport: {transport}")
         typer.echo("cloud: false")
         for name, value in checks.items():
             typer.echo(f"{name}: {value}")
@@ -867,6 +907,40 @@ def mcp_server_serve(
         raise typer.Exit(2) from exc
     except Exception as exc:
         typer.echo(f"MCP_SERVER_FAILED: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
+@mcp_server_app.command("serve-http")
+def mcp_server_serve_http(
+    workspace: Annotated[
+        str,
+        typer.Option("--workspace", help="Registered workspace name, id, or canonical root."),
+    ],
+    host: Annotated[str, typer.Option("--host", help="HTTP bind host.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="HTTP bind port.")] = 8765,
+    allow_remote: Annotated[
+        bool,
+        typer.Option("--allow-remote", help="Acknowledge non-loopback HTTP bind."),
+    ] = False,
+) -> None:
+    """Serve exported Valhalla native tools over MCP Streamable HTTP."""
+    settings = load_settings()
+    try:
+        run_streamable_http(
+            settings,
+            workspace,
+            host=host,
+            port=port,
+            allow_remote=allow_remote,
+        )
+    except KeyError as exc:
+        typer.echo(f"WORKSPACE_NOT_FOUND: {workspace}", err=True)
+        raise typer.Exit(2) from exc
+    except (McpServerHttpConfigError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    except Exception as exc:
+        typer.echo(f"MCP_SERVER_HTTP_FAILED: {exc}", err=True)
         raise typer.Exit(1) from exc
 
 

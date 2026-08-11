@@ -87,6 +87,10 @@ class ToolExecutionContext(BaseModel):
     execution_mode: str
     caller_cwd: Path | None = None
     allow_mutations: bool = False
+    caller: str = "valhalla"
+    transport: str = "internal"
+    authenticated: bool = False
+    client_identity: dict[str, Any] = Field(default_factory=dict)
 
 
 class ToolResult(BaseModel):
