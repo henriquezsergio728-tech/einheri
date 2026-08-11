@@ -284,6 +284,13 @@ CREATE TABLE IF NOT EXISTS mcp_tool_policies (
   FOREIGN KEY(server_id) REFERENCES mcp_servers(server_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS mcp_server_exports (
+  tool_name text PRIMARY KEY,
+  enabled integer NOT NULL DEFAULT 1,
+  created_at text NOT NULL,
+  updated_at text NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS mcp_env_refs (
   server_id text NOT NULL,
   child_name text NOT NULL,

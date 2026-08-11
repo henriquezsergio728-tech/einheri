@@ -24,6 +24,8 @@ from valhalla_ai.mcp_gateway.configuration import (
     McpConfigurationService,
 )
 from valhalla_ai.mcp_gateway.tools import import_mcp_tools
+from valhalla_ai.mcp_server.exports import McpServerExportError, McpServerExportService
+from valhalla_ai.mcp_server.server import build_native_registry, run_stdio
 from valhalla_ai.orchestration.router import DeterministicRouter
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
 from valhalla_ai.providers.litellm import LiteLLMProvider
@@ -31,6 +33,7 @@ from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.security.workspace_paths import WorkspacePathPolicy
 from valhalla_ai.storage.database import check_writable
 from valhalla_ai.storage.knowledge import KnowledgeRepository
+from valhalla_ai.storage.mcp_server import McpServerExportRepository
 from valhalla_ai.storage.repository import BudgetRepository, TelemetryRepository
 from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
 from valhalla_ai.storage.workspace import Workspace, WorkspaceRepository
@@ -47,6 +50,7 @@ approvals_app = typer.Typer(help="Durable mutation approval records.")
 inspect_app = typer.Typer(help="Deterministic read-only inspection commands.")
 git_app = typer.Typer(help="Read-only Git inspection commands.")
 mcp_app = typer.Typer(help="Local stdio MCP server commands.")
+mcp_server_app = typer.Typer(help="Valhalla inbound MCP server export commands.")
 mcp_env_ref_app = typer.Typer(help="MCP environment reference commands.")
 app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(workspace_app, name="workspace")
@@ -55,6 +59,7 @@ app.add_typer(approvals_app, name="approvals")
 app.add_typer(inspect_app, name="inspect")
 app.add_typer(git_app, name="git")
 app.add_typer(mcp_app, name="mcp")
+app.add_typer(mcp_server_app, name="mcp-server")
 mcp_app.add_typer(mcp_env_ref_app, name="env-ref")
 
 INTERACTIVE_GROUNDED_TOP_K = 3
@@ -285,6 +290,19 @@ def _mcp_server(settings: Settings, name: str):
 
 def _mcp_config_service(settings: Settings | None = None) -> McpConfigurationService:
     return McpConfigurationService(settings or load_settings())
+
+
+def _mcp_server_export_service(
+    settings: Settings,
+) -> tuple[McpServerExportService, OllamaProvider]:
+    registry, provider = build_native_registry(settings)
+    return (
+        McpServerExportService(
+            McpServerExportRepository(settings.storage.database_path),
+            registry,
+        ),
+        provider,
+    )
 
 
 def _mcp_error(exc: McpConfigurationError) -> int:
@@ -696,6 +714,160 @@ def tools_list(as_json: Annotated[bool, typer.Option("--json")] = False) -> None
         return 0
 
     raise typer.Exit(asyncio.run(run()))
+
+
+@mcp_server_app.command("exports")
+def mcp_server_exports(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """List Valhalla native tools and inbound MCP export policy."""
+    settings = load_settings()
+    service, provider = _mcp_server_export_service(settings)
+    try:
+        states = service.list_states()
+    finally:
+        asyncio.run(provider.close())
+    data = [
+        {
+            "tool": state.tool_name,
+            "risk": str(state.risk),
+            "backend": state.backend,
+            "exported": state.exported,
+            "eligible": state.eligible,
+            "reason": state.reason,
+        }
+        for state in states
+    ]
+    if as_json:
+        _print_json(data)
+        return
+    typer.echo("TOOL\tRISK\tBACKEND\tEXPORTED\tELIGIBLE")
+    for item in data:
+        typer.echo(
+            f"{item['tool']}\t{item['risk']}\t{item['backend']}\t"
+            f"{item['exported']}\t{item['eligible']}"
+        )
+
+
+@mcp_server_app.command("export")
+def mcp_server_export(tool_name: Annotated[str, typer.Argument(help="Native tool name.")]) -> None:
+    """Export one READ_ONLY native tool over Valhalla's inbound MCP server."""
+    settings = load_settings()
+    service, provider = _mcp_server_export_service(settings)
+    try:
+        state = service.export_tool(tool_name)
+    except McpServerExportError as exc:
+        typer.echo(f"{exc.code}: {exc.message}", err=True)
+        raise typer.Exit(2) from exc
+    finally:
+        asyncio.run(provider.close())
+    typer.echo(f"exported: {state.tool_name}")
+
+
+@mcp_server_app.command("unexport")
+def mcp_server_unexport(
+    tool_name: Annotated[str, typer.Argument(help="Native tool name.")],
+) -> None:
+    """Disable inbound MCP export for one tool."""
+    settings = load_settings()
+    service, provider = _mcp_server_export_service(settings)
+    try:
+        state = service.unexport_tool(tool_name)
+    except McpServerExportError as exc:
+        typer.echo(f"{exc.code}: {exc.message}", err=True)
+        raise typer.Exit(2) from exc
+    finally:
+        asyncio.run(provider.close())
+    typer.echo(f"unexported: {state.tool_name}")
+
+
+@mcp_server_app.command("doctor")
+def mcp_server_doctor(
+    workspace: Annotated[
+        str | None,
+        typer.Option("--workspace", help="Registered workspace name, id, or canonical root."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Check inbound MCP server readiness without launching a server or model."""
+    settings = load_settings()
+    checks: dict[str, object] = {}
+    ok = True
+    try:
+        from mcp.server.mcpserver import MCPServer  # noqa: F401
+
+        checks["sdk_available"] = True
+    except Exception:
+        checks["sdk_available"] = False
+        ok = False
+    service, provider = _mcp_server_export_service(settings)
+    try:
+        try:
+            McpServerExportRepository(settings.storage.database_path).list()
+            checks["export_table"] = True
+        except Exception:
+            checks["export_table"] = False
+            ok = False
+        try:
+            resolved = (
+                _workspace_repo(settings).get_workspace(workspace)
+                if workspace
+                else _resolve_workspace(settings)
+            )
+            checks["workspace"] = {
+                "ok": resolved is not None,
+                "name": resolved.name if resolved else None,
+                "workspace_id": resolved.workspace_id if resolved else None,
+            }
+            if resolved is None:
+                ok = False
+        except KeyError:
+            checks["workspace"] = {"ok": False, "error_code": "WORKSPACE_NOT_FOUND"}
+            ok = False
+        states = service.list_states()
+        exported = [state for state in states if state.exported]
+        invalid = [state for state in exported if not state.eligible]
+        checks["exported_tools"] = {
+            "count": len(exported),
+            "invalid": [
+                {
+                    "tool": state.tool_name,
+                    "reason": state.reason,
+                }
+                for state in invalid
+            ],
+        }
+        if invalid:
+            ok = False
+    finally:
+        asyncio.run(provider.close())
+    data = {"ok": ok, "transport": "stdio", "cloud": False, "checks": checks}
+    if as_json:
+        _print_json(data)
+    else:
+        typer.echo(f"health: {'OK' if ok else 'FAIL'}")
+        typer.echo("transport: stdio")
+        typer.echo("cloud: false")
+        for name, value in checks.items():
+            typer.echo(f"{name}: {value}")
+    raise typer.Exit(0 if ok else 1)
+
+
+@mcp_server_app.command("serve")
+def mcp_server_serve(
+    workspace: Annotated[
+        str,
+        typer.Option("--workspace", help="Registered workspace name, id, or canonical root."),
+    ],
+) -> None:
+    """Serve exported Valhalla native tools over MCP stdio."""
+    settings = load_settings()
+    try:
+        run_stdio(settings, workspace)
+    except KeyError as exc:
+        typer.echo(f"WORKSPACE_NOT_FOUND: {workspace}", err=True)
+        raise typer.Exit(2) from exc
+    except Exception as exc:
+        typer.echo(f"MCP_SERVER_FAILED: {exc}", err=True)
+        raise typer.Exit(1) from exc
 
 
 @mcp_app.command("list")
