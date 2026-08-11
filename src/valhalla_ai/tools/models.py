@@ -48,6 +48,10 @@ class ToolPolicyReason(StrEnum):
     TOOL_APPROVAL_REQUIRED = "TOOL_APPROVAL_REQUIRED"
     TOOL_RISK_NOT_ALLOWED = "TOOL_RISK_NOT_ALLOWED"
     TOOL_LIMIT_EXCEEDED = "TOOL_LIMIT_EXCEEDED"
+    APPROVAL_DENIED = "APPROVAL_DENIED"
+    APPROVAL_ALREADY_CONSUMED = "APPROVAL_ALREADY_CONSUMED"
+    APPROVAL_EXPIRED = "APPROVAL_EXPIRED"
+    MUTATION_PRECONDITION_FAILED = "MUTATION_PRECONDITION_FAILED"
 
 
 class ToolSpec(BaseModel):
@@ -80,6 +84,7 @@ class ToolExecutionContext(BaseModel):
     sensitivity: str
     execution_mode: str
     caller_cwd: Path | None = None
+    allow_mutations: bool = False
 
 
 class ToolResult(BaseModel):
@@ -93,6 +98,7 @@ class ToolResult(BaseModel):
     original_chars: int | None = None
     returned_chars: int | None = None
     duration_ms: int | None = None
+    approval_id: str | None = None
 
 
 class ToolPolicyDecision(BaseModel):
@@ -107,6 +113,36 @@ class ToolPolicyDecision(BaseModel):
 
 
 ToolHandler = Callable[[BaseModel, ToolExecutionContext], Awaitable[dict[str, Any]]]
+ToolPreviewHandler = Callable[[BaseModel, ToolExecutionContext], Awaitable["MutationPreview"]]
+ToolApplyHandler = Callable[
+    [BaseModel, ToolExecutionContext, "MutationPreview"],
+    Awaitable[dict[str, Any]],
+]
+
+
+class ApprovalState(StrEnum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    DENIED = "DENIED"
+    EXPIRED = "EXPIRED"
+    CONSUMED = "CONSUMED"
+    INVALIDATED = "INVALIDATED"
+
+
+class MutationPreview(BaseModel):
+    preview_id: str
+    tool_name: str
+    workspace_id: str
+    path: str
+    before_sha256: str
+    after_sha256: str
+    invocation_hash: str
+    preview_hash: str
+    precondition_hash: str
+    added_lines: int
+    removed_lines: int
+    diff: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class ToolDefinition(BaseModel):
@@ -115,3 +151,5 @@ class ToolDefinition(BaseModel):
     spec: ToolSpec
     input_model: type[BaseModel]
     handler: ToolHandler
+    preview_handler: ToolPreviewHandler | None = None
+    apply_handler: ToolApplyHandler | None = None

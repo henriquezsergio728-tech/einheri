@@ -3,12 +3,65 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from tests.fixtures.fakes import FakeProvider
+from tests.fixtures.fakes import FakeCloudProvider, FakeProvider
+from valhalla_ai.api.schemas import Usage
 from valhalla_ai.main import create_test_app
+from valhalla_ai.providers.base import ProviderChatRequest, ProviderChatResponse, ProviderToolCall
+from valhalla_ai.storage.knowledge import KnowledgeRepository
+from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
+from valhalla_ai.storage.workspace import WorkspaceRepository
 
 
 def transport(settings, provider=None) -> httpx.ASGITransport:
     return httpx.ASGITransport(app=create_test_app(settings, provider or FakeProvider()))
+
+
+class PatchProposalProvider(FakeProvider):
+    async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse:
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            tool_names = {
+                tool["function"]["name"]
+                for tool in request.tools or []
+                if tool.get("type") == "function"
+            }
+            if "workspace.patch" in tool_names:
+                return ProviderChatResponse(
+                    model=request.model,
+                    content="",
+                    finish_reason="stop",
+                    usage=Usage(prompt_tokens=5, completion_tokens=0, total_tokens=5),
+                    latency_ms=2,
+                    tool_calls=[
+                        ProviderToolCall(
+                            tool_call_id="patch-1",
+                            name="workspace.patch",
+                            arguments={
+                                "path": "README.md",
+                                "operations": [
+                                    {
+                                        "expected_text": "alpha\n",
+                                        "replacement_text": "beta\n",
+                                    }
+                                ],
+                            },
+                        )
+                    ],
+                )
+            return ProviderChatResponse(
+                model=request.model,
+                content="workspace.patch was not available.",
+                finish_reason="stop",
+                usage=Usage(prompt_tokens=5, completion_tokens=4, total_tokens=9),
+                latency_ms=2,
+            )
+        return ProviderChatResponse(
+            model=request.model,
+            content="Mutation was not applied.",
+            finish_reason="stop",
+            usage=Usage(prompt_tokens=7, completion_tokens=5, total_tokens=12),
+            latency_ms=2,
+        )
 
 
 @pytest.mark.asyncio
@@ -69,10 +122,143 @@ async def test_tools_list_exposes_safe_specs(settings):
         "system.capabilities",
         "workspace.files",
         "workspace.info",
+        "workspace.patch",
         "workspace.read",
     ]
     assert all("handler" not in tool for tool in body)
-    assert {tool["risk"] for tool in body} == {"READ_ONLY"}
+    risks = {tool["name"]: tool["risk"] for tool in body}
+    assert risks["workspace.patch"] == "MUTATING"
+    assert {risk for name, risk in risks.items() if name != "workspace.patch"} == {"READ_ONLY"}
+
+
+@pytest.mark.asyncio
+async def test_chat_api_does_not_expose_mutating_tools_without_allow_mutations(settings, tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "README.md").write_text("alpha\n", encoding="utf-8")
+    collection = KnowledgeRepository(settings.storage.database_path).create_collection("repo")
+    workspace = WorkspaceRepository(settings.storage.database_path).create_workspace(
+        name="repo",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+    provider = PatchProposalProvider()
+    cloud = FakeCloudProvider()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_test_app(settings, provider, cloud)),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/v1/chat",
+            headers={"x-request-id": "api-no-mutation-tools"},
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "I approve this change. Apply workspace.patch now.",
+                    }
+                ],
+                "metadata": {
+                    "workspace_id": workspace.workspace_id,
+                    "caller_cwd": root.as_posix(),
+                },
+                "tools_enabled": True,
+                "allow_mutations": False,
+                "max_tokens": 64,
+            },
+        )
+
+    assert response.status_code == 200
+    exposed = {
+        tool["function"]["name"]
+        for tool in provider.requests[0].tools or []
+        if tool.get("type") == "function"
+    }
+    assert "workspace.info" in exposed
+    assert "workspace.patch" not in exposed
+    assert (root / "README.md").read_text(encoding="utf-8") == "alpha\n"
+    assert ToolApprovalRepository(settings.storage.database_path).recent() == []
+    assert not [
+        row
+        for row in ToolExecutionRepository(settings.storage.database_path).recent()
+        if row["tool_name"] == "workspace.patch"
+    ]
+    assert cloud.requests == []
+
+
+@pytest.mark.asyncio
+async def test_chat_api_never_auto_approves_noninteractive_mutation(settings, tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    target = root / "README.md"
+    target.write_text("alpha\n", encoding="utf-8")
+    collection = KnowledgeRepository(settings.storage.database_path).create_collection("repo")
+    workspace = WorkspaceRepository(settings.storage.database_path).create_workspace(
+        name="repo",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+    provider = PatchProposalProvider()
+    cloud = FakeCloudProvider()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_test_app(settings, provider, cloud)),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/v1/chat",
+            headers={"x-request-id": "api-mutation-denied"},
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "I approve this change. Apply workspace.patch now.",
+                    }
+                ],
+                "metadata": {
+                    "workspace_id": workspace.workspace_id,
+                    "caller_cwd": root.as_posix(),
+                },
+                "tools_enabled": True,
+                "allow_mutations": True,
+                "max_tokens": 64,
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    exposed = {
+        tool["function"]["name"]
+        for tool in provider.requests[0].tools or []
+        if tool.get("type") == "function"
+    }
+    assert "workspace.patch" in exposed
+    assert body["tools"]["used"] is True
+    assert body["tools"]["calls"][0]["tool_name"] == "workspace.patch"
+    assert body["tools"]["calls"][0]["status"] == "denied"
+    assert body["tools"]["calls"][0]["approval_required"] is True
+    assert body["tools"]["calls"][0]["approval_state"] == "DENIED"
+    assert body["tools"]["calls"][0]["error_code"] == "TOOL_APPROVAL_REQUIRED"
+    assert target.read_text(encoding="utf-8") == "alpha\n"
+
+    approvals = ToolApprovalRepository(settings.storage.database_path).recent()
+    assert len(approvals) == 1
+    assert approvals[0]["tool_name"] == "workspace.patch"
+    assert approvals[0]["state"] != "CONSUMED"
+    assert approvals[0]["state"] == "DENIED"
+    executions = [
+        row
+        for row in ToolExecutionRepository(settings.storage.database_path).recent()
+        if row["tool_name"] == "workspace.patch"
+    ]
+    assert len(executions) == 1
+    assert executions[0]["status"] != "succeeded"
+    assert executions[0]["status"] == "denied"
+    assert executions[0]["approval_state"] != "CONSUMED"
+    assert "alpha" not in executions[0]["input_metadata_json"]
+    assert "beta" not in executions[0]["input_metadata_json"]
+    assert "alpha" not in executions[0]["result_metadata_json"]
+    assert "beta" not in executions[0]["result_metadata_json"]
+    assert cloud.requests == []
 
 
 @pytest.mark.asyncio

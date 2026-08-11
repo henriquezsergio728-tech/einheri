@@ -21,11 +21,12 @@ from valhalla_ai.providers.base import (
 )
 from valhalla_ai.storage.knowledge import KnowledgeRepository
 from valhalla_ai.storage.repository import TelemetryRepository
-from valhalla_ai.storage.tools import ToolExecutionRepository
+from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
 from valhalla_ai.storage.workspace import WorkspaceRepository
 from valhalla_ai.tools.builtins import build_tool_registry
 from valhalla_ai.tools.executor import ToolExecutor
 from valhalla_ai.tools.models import (
+    ApprovalState,
     ToolDefinition,
     ToolExecutionContext,
     ToolInvocation,
@@ -87,6 +88,46 @@ def _executor(tmp_path: Path, registry: ToolRegistry) -> ToolExecutor:
     )
 
 
+def _workspace_tooling(tmp_path: Path):
+    settings = _settings(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    workspace_repo = WorkspaceRepository(settings.storage.database_path)
+    collection = KnowledgeRepository(settings.storage.database_path).create_collection("repo")
+    workspace = workspace_repo.create_workspace(
+        name="repo",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+    provider = FakeProvider()
+    knowledge = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    registry = build_tool_registry(settings, workspace_repo, knowledge, provider)
+    approvals = ToolApprovalRepository(settings.storage.database_path)
+    executor = ToolExecutor(
+        registry,
+        ToolPolicy(),
+        ToolExecutionRepository(settings.storage.database_path),
+        approvals,
+        timeout_seconds=1,
+        result_max_chars=10000,
+        approval_ttl_seconds=settings.tools.approval_ttl_seconds,
+    )
+    context = ToolExecutionContext(
+        request_id="req",
+        tool_call_id="call",
+        workspace=workspace,
+        workspace_root=root.resolve(),
+        sensitivity="private",
+        execution_mode="local_only",
+        caller_cwd=root,
+    )
+    return settings, root, workspace, executor, approvals, context
+
+
 def test_tool_registry_registration_duplicate_ordering_and_unknown():
     registry = ToolRegistry()
     registry.register(_definition("b.tool"))
@@ -100,6 +141,16 @@ def test_tool_registry_registration_duplicate_ordering_and_unknown():
         registry.register(_definition("a.tool"))
     with pytest.raises(ValidationError):
         registry.list()[0].name = "changed"
+
+
+def test_workspace_patch_provider_schema_is_inline(tmp_path):
+    settings, _root, _workspace, executor, _approvals, _context = _workspace_tooling(tmp_path)
+    spec = executor.registry.require("workspace.patch").spec
+
+    assert "$defs" not in spec.input_schema
+    assert "$ref" not in str(spec.input_schema)
+    assert spec.input_schema["properties"]["operations"]["items"]["type"] == "object"
+    assert settings.tools.enabled is True
 
 
 def test_tool_policy_is_deterministic(tmp_path):
@@ -123,7 +174,9 @@ def test_tool_policy_is_deterministic(tmp_path):
     mutating = spec.model_copy(
         update={"risk": ToolRisk.MUTATING, "approval": ToolPermission.APPROVAL_REQUIRED}
     )
-    decision = policy.authorize(mutating, context, tools_enabled=True)
+    denied = policy.authorize(mutating, context, tools_enabled=True)
+    assert denied.status == ToolPolicyStatus.DENIED
+    decision = policy.authorize(mutating, context, tools_enabled=True, allow_mutations=True)
     assert decision.status == ToolPolicyStatus.APPROVAL_REQUIRED
     assert decision.reason.value == "TOOL_APPROVAL_REQUIRED"
 
@@ -258,6 +311,210 @@ async def test_tool_executor_success_timeout_truncation_and_limit_audit(tmp_path
     assert limit.error_code == "TOOL_LIMIT_EXCEEDED"
     statuses = {row["status"] for row in ToolExecutionRepository(tmp_path / "ai.db").recent(10)}
     assert {"succeeded", "timeout", "denied"} <= statuses
+
+
+@pytest.mark.asyncio
+async def test_workspace_patch_requires_explicit_mutation_enablement_and_approval(tmp_path):
+    _settings_obj, root, _workspace, executor, approvals, context = _workspace_tooling(tmp_path)
+    target = root / "README.md"
+    target.write_text("hello\n", encoding="utf-8")
+    invocation = ToolInvocation(
+        tool_call_id="patch",
+        name="workspace.patch",
+        arguments={
+            "path": "README.md",
+            "operations": [{"expected_text": "hello\n", "replacement_text": "hello phase 4c\n"}],
+        },
+    )
+
+    async def deny(_preview, _approval_id):
+        return False
+
+    async def approve(_preview, _approval_id):
+        return True
+
+    blocked = await executor.execute(
+        invocation,
+        context,
+        tools_enabled=True,
+        allow_mutations=False,
+    )
+    declined = await executor.execute(
+        invocation,
+        context,
+        tools_enabled=True,
+        allow_mutations=True,
+        approval_handler=deny,
+    )
+    approved = await executor.execute(
+        invocation,
+        context,
+        tools_enabled=True,
+        allow_mutations=True,
+        approval_handler=approve,
+    )
+
+    assert blocked.status.value == "denied"
+    assert blocked.error_code == "TOOL_RISK_NOT_ALLOWED"
+    assert declined.status.value == "denied"
+    assert declined.error_code == "TOOL_APPROVAL_REQUIRED"
+    assert target.read_text(encoding="utf-8") == "hello phase 4c\n"
+    assert approved.status.value == "succeeded"
+    assert approved.approval_id is not None
+    assert approvals.get(approved.approval_id)["state"] == ApprovalState.CONSUMED.value
+    assert "hello" not in approvals.get(approved.approval_id)["metadata_json"]
+    rows = ToolExecutionRepository(tmp_path / "ai.db").recent(10)
+    assert {row["approval_state"] for row in rows if row["tool_name"] == "workspace.patch"} >= {
+        "DENIED",
+        "CONSUMED",
+    }
+
+
+@pytest.mark.asyncio
+async def test_workspace_patch_stale_state_and_expired_approval_are_denied(tmp_path):
+    _settings_obj, root, _workspace, executor, approvals, context = _workspace_tooling(tmp_path)
+    target = root / "README.md"
+    target.write_text("alpha\n", encoding="utf-8")
+    stale_invocation = ToolInvocation(
+        tool_call_id="stale",
+        name="workspace.patch",
+        arguments={
+            "path": "README.md",
+            "operations": [{"expected_text": "alpha\n", "replacement_text": "beta\n"}],
+        },
+    )
+
+    async def mutate_after_preview(_preview, _approval_id):
+        target.write_text("changed elsewhere\n", encoding="utf-8")
+        return True
+
+    stale = await executor.execute(
+        stale_invocation,
+        context,
+        tools_enabled=True,
+        allow_mutations=True,
+        approval_handler=mutate_after_preview,
+    )
+    assert stale.status.value == "failed"
+    assert stale.error_code == "MUTATION_PRECONDITION_FAILED"
+    assert target.read_text(encoding="utf-8") == "changed elsewhere\n"
+    assert approvals.get(stale.approval_id)["state"] == ApprovalState.INVALIDATED.value
+
+    target.write_text("gamma\n", encoding="utf-8")
+    expired_invocation = ToolInvocation(
+        tool_call_id="expired",
+        name="workspace.patch",
+        arguments={
+            "path": "README.md",
+            "operations": [{"expected_text": "gamma\n", "replacement_text": "delta\n"}],
+        },
+    )
+
+    async def expire_before_approval(_preview, approval_id):
+        with sqlite3.connect(tmp_path / "ai.db") as connection:
+            connection.execute(
+                "UPDATE tool_approvals SET expires_at = '2000-01-01T00:00:00+00:00' "
+                "WHERE approval_id = ?",
+                (approval_id,),
+            )
+        return True
+
+    expired = await executor.execute(
+        expired_invocation,
+        context,
+        tools_enabled=True,
+        allow_mutations=True,
+        approval_handler=expire_before_approval,
+    )
+    assert expired.status.value == "denied"
+    assert expired.error_code == "APPROVAL_EXPIRED"
+    assert target.read_text(encoding="utf-8") == "gamma\n"
+    assert approvals.get(expired.approval_id)["state"] == ApprovalState.EXPIRED.value
+
+
+@pytest.mark.asyncio
+async def test_workspace_patch_path_safety_sensitive_binary_and_ambiguity(tmp_path):
+    _settings_obj, root, _workspace, executor, _approvals, context = _workspace_tooling(tmp_path)
+    (root / "README.md").write_text("same\nsame\n", encoding="utf-8")
+    (root / ".env").write_text("SECRET=value\n", encoding="utf-8")
+    (root / "private.key").write_text("secret\n", encoding="utf-8")
+    (root / "server.pem").write_text("secret\n", encoding="utf-8")
+    (root / "credentials.json").write_text('{"token":"secret"}\n', encoding="utf-8")
+    (root / "binary.bin").write_bytes(b"\x00\x01\x02")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside\n", encoding="utf-8")
+    (root / "escape.txt").symlink_to(outside)
+
+    async def approve(_preview, _approval_id):
+        return True
+
+    async def run_patch(path: str, expected: str = "same\n"):
+        return await executor.execute(
+            ToolInvocation(
+                tool_call_id=f"patch-{path}",
+                name="workspace.patch",
+                arguments={
+                    "path": path,
+                    "operations": [
+                        {"expected_text": expected, "replacement_text": "changed\n"},
+                    ],
+                },
+            ),
+            context,
+            tools_enabled=True,
+            allow_mutations=True,
+            approval_handler=approve,
+        )
+
+    assert (await run_patch("../outside.txt")).error_code == "TOOL_SCHEMA_INVALID"
+    assert (await run_patch(tmp_path.as_posix())).error_code == "TOOL_SCHEMA_INVALID"
+    assert (await run_patch("/")).error_code == "TOOL_SCHEMA_INVALID"
+    assert (await run_patch(".env", "SECRET=value\n")).status.value == "failed"
+    assert (await run_patch("private.key", "secret\n")).status.value == "failed"
+    assert (await run_patch("server.pem", "secret\n")).status.value == "failed"
+    assert (await run_patch("credentials.json", '{"token":"secret"}\n')).status.value == "failed"
+    assert (await run_patch("binary.bin", "\x00")).status.value == "failed"
+    assert (await run_patch("escape.txt", "outside\n")).status.value == "failed"
+    ambiguous = await run_patch("README.md")
+    missing = await run_patch("README.md", "not there\n")
+    assert ambiguous.status.value == "failed"
+    assert missing.status.value == "failed"
+    assert outside.read_text(encoding="utf-8") == "outside\n"
+
+
+@pytest.mark.asyncio
+async def test_mutating_result_truncation_remains_structured(tmp_path):
+    _settings_obj, root, _workspace, executor, _approvals, context = _workspace_tooling(tmp_path)
+    executor.result_max_chars = 120
+    original = "\n".join(f"line {index}" for index in range(80)) + "\n"
+    (root / "README.md").write_text(original, encoding="utf-8")
+
+    async def approve(_preview, _approval_id):
+        return True
+
+    result = await executor.execute(
+        ToolInvocation(
+            tool_call_id="large-patch",
+            name="workspace.patch",
+            arguments={
+                "path": "README.md",
+                "operations": [{"expected_text": "line 40", "replacement_text": "changed 40"}],
+            },
+        ),
+        context,
+        tools_enabled=True,
+        allow_mutations=True,
+        approval_handler=approve,
+    )
+
+    assert result.status.value == "succeeded"
+    assert result.truncated is True
+    assert result.content["truncation"]["truncated"] is True
+    assert (
+        result.content["truncation"]["original_chars"]
+        > result.content["truncation"]["returned_chars"]
+    )
+    assert isinstance(result.content["truncated_json_prefix"], str)
 
 
 @pytest.mark.asyncio
@@ -707,9 +964,34 @@ async def test_orchestration_model_tool_round_trip_and_no_tool_regression(tmp_pa
     assert response.tools.used is True
     assert response.tools.calls[0].tool_name == "workspace.info"
     assert response.content == "Workspace is repo."
+    exposed = {tool["function"]["name"] for tool in provider.requests[0].tools}
+    assert "workspace.info" in exposed
+    assert "workspace.patch" not in exposed
     assert ToolExecutionRepository(settings.storage.database_path).recent()[0]["tool_name"] == (
         "workspace.info"
     )
+
+    mutation_provider = ToolCallingProvider()
+    mutation_service = OrchestrationService(
+        settings,
+        mutation_provider,
+        TelemetryRepository(settings.storage.database_path),
+        None,
+        knowledge,
+        executor,
+    )
+    mutation_response = await mutation_service.chat(
+        ChatRequest(
+            messages=[ChatMessage(role="user", content="What workspace am I in?")],
+            tools_enabled=True,
+            allow_mutations=True,
+            metadata={"workspace_id": workspace.workspace_id, "caller_cwd": root.as_posix()},
+        ),
+        request_id="req-tools-mutation-visible",
+    )
+    mutation_exposed = {tool["function"]["name"] for tool in mutation_provider.requests[0].tools}
+    assert mutation_response.tools.used is True
+    assert "workspace.patch" in mutation_exposed
 
     plain_provider = ToolCallingProvider()
     plain_service = OrchestrationService(

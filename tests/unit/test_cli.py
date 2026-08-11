@@ -11,6 +11,7 @@ from valhalla_ai.cli import main as cli_main
 from valhalla_ai.config import Settings
 from valhalla_ai.knowledge.models import Collection
 from valhalla_ai.storage.knowledge import KnowledgeRepository
+from valhalla_ai.storage.tools import ToolApprovalRepository
 from valhalla_ai.storage.workspace import WorkspaceRepository
 from valhalla_ai.tools.models import ToolRisk, ToolSpec
 
@@ -101,6 +102,48 @@ def test_cli_tools_list_uses_registry(monkeypatch):
 
     assert result.exit_code == 0
     assert "workspace.info\tREAD_ONLY\tworkspace_required=True\tenabled=True" in result.output
+
+
+def test_cli_approvals_metadata_commands(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    repo = ToolApprovalRepository(settings.storage.database_path)
+    repo.create(
+        {
+            "approval_id": "approval-1",
+            "request_id": "req-1",
+            "tool_call_id": "call-1",
+            "workspace_id": "workspace-1",
+            "tool_name": "workspace.patch",
+            "risk": "MUTATING",
+            "invocation_hash": "inv",
+            "preview_hash": "preview",
+            "precondition_hash": "pre",
+            "state": "PENDING",
+            "created_at": "2026-08-10T00:00:00+00:00",
+            "expires_at": "2026-08-10T00:05:00+00:00",
+            "metadata": {
+                "path": "README.md",
+                "before_sha256": "before",
+                "after_sha256": "after",
+                "added_lines": 1,
+                "removed_lines": 1,
+                "operation_count": 1,
+            },
+        }
+    )
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+
+    listed = CliRunner().invoke(cli_main.app, ["approvals", "list"])
+    shown = CliRunner().invoke(cli_main.app, ["approvals", "show", "approval-1", "--json"])
+    denied = CliRunner().invoke(cli_main.app, ["approvals", "deny", "approval-1"])
+
+    assert listed.exit_code == 0
+    assert "workspace.patch" in listed.output
+    assert shown.exit_code == 0
+    assert "README.md" in shown.output
+    assert "old text" not in shown.output
+    assert denied.exit_code == 0
+    assert repo.get("approval-1")["state"] == "DENIED"
 
 
 def test_cli_capabilities_human_and_json(monkeypatch):

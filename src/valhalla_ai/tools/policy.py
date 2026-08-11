@@ -18,6 +18,7 @@ class ToolPolicy:
         context: ToolExecutionContext,
         *,
         tools_enabled: bool,
+        allow_mutations: bool = False,
     ) -> ToolPolicyDecision:
         if spec is None:
             return ToolPolicyDecision(
@@ -35,7 +36,7 @@ class ToolPolicy:
                 reason=ToolPolicyReason.TOOL_WORKSPACE_REQUIRED,
             )
         if spec.risk != ToolRisk.READ_ONLY:
-            if spec.approval == ToolPermission.APPROVAL_REQUIRED:
+            if spec.risk == ToolRisk.MUTATING and allow_mutations:
                 return ToolPolicyDecision(
                     status=ToolPolicyStatus.APPROVAL_REQUIRED,
                     reason=ToolPolicyReason.TOOL_APPROVAL_REQUIRED,

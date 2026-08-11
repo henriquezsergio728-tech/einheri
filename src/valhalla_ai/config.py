@@ -237,6 +237,7 @@ class ToolConfig(BaseModel):
     max_calls_per_request: int = Field(default=4, ge=0, le=16)
     result_max_chars: int = Field(default=6000, ge=500, le=64000)
     timeout_seconds: float = Field(default=5, gt=0, le=60)
+    approval_ttl_seconds: int = Field(default=300, ge=30, le=3600)
 
 
 class Settings(BaseModel):
@@ -500,6 +501,8 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("tools", {})["result_max_chars"] = int(value)
     if value := env.get("VALHALLA_AI_TOOL_TIMEOUT_SECONDS"):
         merged.setdefault("tools", {})["timeout_seconds"] = float(value)
+    if value := env.get("VALHALLA_AI_TOOL_APPROVAL_TTL_SECONDS"):
+        merged.setdefault("tools", {})["approval_ttl_seconds"] = int(value)
     return merged
 
 

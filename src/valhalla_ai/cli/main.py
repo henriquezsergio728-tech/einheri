@@ -26,22 +26,24 @@ from valhalla_ai.security.workspace_paths import WorkspacePathPolicy
 from valhalla_ai.storage.database import check_writable
 from valhalla_ai.storage.knowledge import KnowledgeRepository
 from valhalla_ai.storage.repository import BudgetRepository, TelemetryRepository
-from valhalla_ai.storage.tools import ToolExecutionRepository
+from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
 from valhalla_ai.storage.workspace import Workspace, WorkspaceRepository
 from valhalla_ai.tools.builtins import build_tool_registry
 from valhalla_ai.tools.executor import ToolExecutor
-from valhalla_ai.tools.models import ToolExecutionContext, ToolInvocation
+from valhalla_ai.tools.models import MutationPreview, ToolExecutionContext, ToolInvocation
 from valhalla_ai.tools.policy import ToolPolicy
 
 app = typer.Typer(help="Valhalla AI Mesh local-first CLI.")
 knowledge_app = typer.Typer(help="Project-scoped local knowledge commands.")
 workspace_app = typer.Typer(help="Workspace registration commands.")
 tools_app = typer.Typer(help="Controlled read-only tool commands.")
+approvals_app = typer.Typer(help="Durable mutation approval records.")
 inspect_app = typer.Typer(help="Deterministic read-only inspection commands.")
 git_app = typer.Typer(help="Read-only Git inspection commands.")
 app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(tools_app, name="tools")
+app.add_typer(approvals_app, name="approvals")
 app.add_typer(inspect_app, name="inspect")
 app.add_typer(git_app, name="git")
 
@@ -71,8 +73,10 @@ async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProv
         build_tool_registry(settings, _workspace_repo(settings), knowledge_service, provider),
         ToolPolicy(),
         ToolExecutionRepository(settings.storage.database_path),
+        ToolApprovalRepository(settings.storage.database_path),
         timeout_seconds=settings.tools.timeout_seconds,
         result_max_chars=settings.tools.result_max_chars,
+        approval_ttl_seconds=settings.tools.approval_ttl_seconds,
     )
     return (
         OrchestrationService(
@@ -82,6 +86,7 @@ async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProv
             cloud_provider,
             knowledge_service,
             tool_executor,
+            _cli_approval_prompt,
         ),
         provider,
     )
@@ -105,14 +110,66 @@ async def _tool_executor(settings: Settings) -> tuple[ToolExecutor, OllamaProvid
         build_tool_registry(settings, _workspace_repo(settings), service, provider),
         ToolPolicy(),
         ToolExecutionRepository(settings.storage.database_path),
+        ToolApprovalRepository(settings.storage.database_path),
         timeout_seconds=settings.tools.timeout_seconds,
         result_max_chars=settings.tools.result_max_chars,
+        approval_ttl_seconds=settings.tools.approval_ttl_seconds,
     )
     return executor, provider
 
 
 def _print_json(data: object) -> None:
     typer.echo(json.dumps(data, indent=2, default=str))
+
+
+def _approval_record_public(record: dict) -> dict:
+    metadata = json.loads(record.get("metadata_json") or "{}")
+    return {
+        "approval_id": record["approval_id"],
+        "request_id": record["request_id"],
+        "tool_call_id": record["tool_call_id"],
+        "workspace_id": record["workspace_id"],
+        "tool_name": record["tool_name"],
+        "risk": record["risk"],
+        "state": record["state"],
+        "created_at": record["created_at"],
+        "expires_at": record["expires_at"],
+        "decided_at": record["decided_at"],
+        "consumed_at": record["consumed_at"],
+        "path": metadata.get("path"),
+        "before_sha256": metadata.get("before_sha256"),
+        "after_sha256": metadata.get("after_sha256"),
+        "added_lines": metadata.get("added_lines"),
+        "removed_lines": metadata.get("removed_lines"),
+        "operation_count": metadata.get("operation_count"),
+        "invocation_hash": record["invocation_hash"],
+        "preview_hash": record["preview_hash"],
+        "precondition_hash": record["precondition_hash"],
+    }
+
+
+async def _cli_approval_prompt(preview: MutationPreview, approval_id: str) -> bool:
+    typer.echo("", err=True)
+    typer.echo(f"Tool: {preview.tool_name}", err=True)
+    typer.echo("Risk: MUTATING", err=True)
+    typer.echo(f"Approval: {approval_id}", err=True)
+    typer.echo(f"Workspace: {preview.workspace_id}", err=True)
+    typer.echo(f"Path: {preview.path}", err=True)
+    typer.echo("", err=True)
+    typer.echo("Changes:", err=True)
+    typer.echo(f"  +{preview.added_lines}", err=True)
+    typer.echo(f"  -{preview.removed_lines}", err=True)
+    typer.echo("", err=True)
+    typer.echo(f"Before SHA256: {preview.before_sha256}", err=True)
+    typer.echo(f"After SHA256:  {preview.after_sha256}", err=True)
+    typer.echo(f"Preview hash:  {preview.preview_hash}", err=True)
+    typer.echo("", err=True)
+    typer.echo(preview.diff, err=True)
+    if not os.isatty(0):
+        typer.echo("Approval required, but stdin is not interactive. Denying.", err=True)
+        return False
+    answer = input("Approve this exact mutation? [y/N] ")
+    return answer.strip().lower() in {"y", "yes"}
 
 
 def _response_metrics(response) -> dict:
@@ -611,9 +668,16 @@ def tools_list(as_json: Annotated[bool, typer.Option("--json")] = False) -> None
 def tools_run(
     name: Annotated[str, typer.Argument(help="Tool name.")],
     args_json: Annotated[str, typer.Argument(help="JSON object arguments.")] = "{}",
+    allow_mutations: Annotated[
+        bool,
+        typer.Option(
+            "--allow-mutations",
+            help="Permit mutating tools to reach the approval gate.",
+        ),
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Run a read-only tool through the policy/executor."""
+    """Run a tool through the same policy/executor used by chat."""
 
     async def run() -> int:
         settings = load_settings()
@@ -634,8 +698,11 @@ def tools_run(
                     sensitivity="private",
                     execution_mode="local_only",
                     caller_cwd=_invocation_cwd(),
+                    allow_mutations=allow_mutations,
                 ),
                 tools_enabled=settings.tools.enabled,
+                allow_mutations=allow_mutations,
+                approval_handler=_cli_approval_prompt if allow_mutations else None,
             )
         except json.JSONDecodeError:
             typer.echo("tool arguments must be valid JSON", err=True)
@@ -678,9 +745,73 @@ def tools_run(
             elif name == "git.log":
                 for commit in result.content.get("commits", []):
                     typer.echo(f"{commit['short_sha']}\t{commit['subject']}")
+            elif name == "workspace.patch":
+                if result.approval_id:
+                    typer.echo(f"approval: {result.approval_id}")
+                if result.content.get("path"):
+                    typer.echo(f"path: {result.content['path']}")
+                if result.content.get("before_sha256"):
+                    typer.echo(f"before: {result.content['before_sha256']}")
+                    typer.echo(f"after: {result.content.get('after_sha256')}")
         return 0 if result.error_code is None else 1
 
     raise typer.Exit(asyncio.run(run()))
+
+
+@approvals_app.command("list")
+def approvals_list(
+    limit: Annotated[int, typer.Option("--limit", min=1, max=100)] = 20,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """List recent mutation approval metadata."""
+    settings = load_settings()
+    records = [
+        _approval_record_public(record)
+        for record in ToolApprovalRepository(settings.storage.database_path).recent(limit)
+    ]
+    if as_json:
+        _print_json(records)
+        return
+    for record in records:
+        typer.echo(
+            f"{record['created_at']}\t{record['state']}\t{record['tool_name']}\t"
+            f"{record.get('path', '-')}\t{record['approval_id']}"
+        )
+
+
+@approvals_app.command("show")
+def approvals_show(
+    approval_id: Annotated[str, typer.Argument(help="Approval id.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show metadata for one mutation approval."""
+    settings = load_settings()
+    record = ToolApprovalRepository(settings.storage.database_path).get(approval_id)
+    if record is None:
+        typer.echo("approval not found", err=True)
+        raise typer.Exit(1)
+    data = _approval_record_public(record)
+    if as_json:
+        _print_json(data)
+        return
+    for key, value in data.items():
+        typer.echo(f"{key}: {value}")
+
+
+@approvals_app.command("deny")
+def approvals_deny(approval_id: Annotated[str, typer.Argument(help="Approval id.")]) -> None:
+    """Mark a pending approval denied without applying it."""
+    settings = load_settings()
+    repo = ToolApprovalRepository(settings.storage.database_path)
+    record = repo.get(approval_id)
+    if record is None:
+        typer.echo("approval not found", err=True)
+        raise typer.Exit(1)
+    if record["state"] != "PENDING":
+        typer.echo(f"approval is {record['state']}; only PENDING approvals can be denied", err=True)
+        raise typer.Exit(1)
+    repo.set_state(approval_id, "DENIED", field="decided_at")
+    typer.echo(f"approval denied: {approval_id}")
 
 
 @app.command()
@@ -706,6 +837,13 @@ def ask(
     sensitivity: Annotated[str, typer.Option("--sensitivity")] = "private",
     fallback_to_local: Annotated[bool, typer.Option("--fallback-to-local")] = False,
     tools: Annotated[bool, typer.Option("--tools")] = False,
+    allow_mutations: Annotated[
+        bool,
+        typer.Option(
+            "--allow-mutations",
+            help="Expose mutating tools; every mutation still requires approval.",
+        ),
+    ] = False,
     temperature: Annotated[float, typer.Option("--temperature")] = 0.2,
     max_tokens: Annotated[int | None, typer.Option("--max-tokens")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
@@ -770,6 +908,7 @@ def ask(
                     metadata=metadata,
                     knowledge=knowledge_request,
                     tools_enabled=effective_tools,
+                    allow_mutations=allow_mutations,
                 ),
                 request_id="cli",
             )
@@ -1612,6 +1751,40 @@ def doctor(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
                     "status": "PASS" if settings.tools.enabled else "WARN",
                     "detail": "enabled" if settings.tools.enabled else "disabled",
                     "fix": "Set VALHALLA_AI_TOOLS_ENABLED=true",
+                }
+            )
+            approval_store_ok = True
+            try:
+                ToolApprovalRepository(settings.storage.database_path).recent(1)
+            except Exception:
+                approval_store_ok = False
+            checks.append(
+                {
+                    "name": "Approval storage",
+                    "status": "PASS" if approval_store_ok else "FAIL",
+                    "detail": "reachable" if approval_store_ok else "unreachable",
+                    "fix": "Check SQLite approval table initialization.",
+                }
+            )
+            mutating_tools = [spec.name for spec in registry.list() if spec.risk == "MUTATING"]
+            checks.append(
+                {
+                    "name": "Mutation policy",
+                    "status": "PASS" if mutating_tools and settings.tools.enabled else "WARN",
+                    "detail": (
+                        f"approval required for {', '.join(mutating_tools)}"
+                        if mutating_tools
+                        else "no mutating tools registered"
+                    ),
+                    "fix": "Verify workspace.patch registration.",
+                }
+            )
+            checks.append(
+                {
+                    "name": "Workspace security",
+                    "status": "PASS",
+                    "detail": "shared path policy loaded",
+                    "fix": None,
                 }
             )
         finally:

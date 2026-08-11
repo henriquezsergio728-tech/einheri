@@ -224,6 +224,27 @@ CREATE TABLE IF NOT EXISTS tool_executions (
 
 CREATE INDEX IF NOT EXISTS idx_tool_executions_request
 ON tool_executions(request_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS tool_approvals (
+  approval_id text PRIMARY KEY,
+  request_id text NOT NULL,
+  tool_call_id text NOT NULL,
+  workspace_id text,
+  tool_name text NOT NULL,
+  risk text NOT NULL,
+  invocation_hash text NOT NULL,
+  preview_hash text NOT NULL,
+  precondition_hash text NOT NULL,
+  state text NOT NULL,
+  created_at text NOT NULL,
+  expires_at text NOT NULL,
+  decided_at text,
+  consumed_at text,
+  metadata_json text NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_tool_approvals_state
+ON tool_approvals(state, expires_at);
 """
 
 

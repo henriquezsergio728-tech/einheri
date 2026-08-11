@@ -39,6 +39,9 @@ class WorkspacePathPolicy:
             raise WorkspacePathError("workspace path must be relative")
         if ".." in candidate.parts:
             raise WorkspacePathError("workspace path may not contain parent traversal")
+        raw_path = self.root / candidate
+        if contains_symlink(raw_path, self.root):
+            raise WorkspacePathError("workspace path may not traverse symlinks")
         resolved = (self.root / candidate).resolve()
         if not is_relative_to(resolved, self.root):
             raise WorkspacePathError("workspace path escapes workspace root")
@@ -89,6 +92,21 @@ def is_relative_to(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def contains_symlink(path: Path, root: Path) -> bool:
+    try:
+        relative_parts = path.relative_to(root).parts
+    except ValueError:
+        return True
+    current = root
+    for part in relative_parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+        if not current.exists():
+            break
+    return False
 
 
 def looks_binary(raw: bytes) -> bool:

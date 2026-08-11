@@ -24,6 +24,11 @@ from valhalla_ai.tools.models import (
     ToolRisk,
     ToolSpec,
 )
+from valhalla_ai.tools.mutations import (
+    WorkspacePatchInput,
+    apply_workspace_patch,
+    preview_workspace_patch,
+)
 from valhalla_ai.tools.registry import ToolRegistry
 
 
@@ -109,6 +114,7 @@ def build_tool_registry(
     registry.register(_workspace_info(workspace_repo))
     registry.register(_workspace_files(settings))
     registry.register(_workspace_read(settings))
+    registry.register(_workspace_patch(settings))
     registry.register(_knowledge_search(knowledge_service))
     registry.register(_git_status(settings))
     registry.register(_git_diff(settings))
@@ -270,6 +276,50 @@ def _workspace_read(settings: Settings) -> ToolDefinition:
         ),
         input_model=WorkspaceReadInput,
         handler=handler,
+    )
+
+
+def _workspace_patch(settings: Settings) -> ToolDefinition:
+    async def handler(_args: WorkspacePatchInput, _context: ToolExecutionContext) -> dict[str, Any]:
+        raise RuntimeError("workspace.patch requires approval")
+
+    async def preview(args: WorkspacePatchInput, context: ToolExecutionContext):
+        return await preview_workspace_patch(settings, args, context)
+
+    async def apply(args: WorkspacePatchInput, context: ToolExecutionContext, mutation_preview):
+        return await apply_workspace_patch(settings, args, context, mutation_preview)
+
+    return ToolDefinition(
+        spec=ToolSpec(
+            name="workspace.patch",
+            description="Apply exact text replacements to an existing workspace file.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "operations": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "expected_text": {"type": "string"},
+                                "replacement_text": {"type": "string"},
+                            },
+                            "required": ["expected_text", "replacement_text"],
+                        },
+                    },
+                },
+                "required": ["path", "operations"],
+            },
+            risk=ToolRisk.MUTATING,
+            workspace_required=True,
+            mutates=True,
+            approval=ToolPermission.APPROVAL_REQUIRED,
+        ),
+        input_model=WorkspacePatchInput,
+        handler=handler,
+        preview_handler=preview,
+        apply_handler=apply,
     )
 
 

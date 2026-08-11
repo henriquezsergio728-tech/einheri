@@ -347,10 +347,30 @@ never create independent permission to use cloud models, and Phase 4 does not
 add filesystem mutation, arbitrary subprocesses, MCP, agents, or auto-update
 behavior.
 
+Phase 4C adds one controlled mutating tool: `workspace.patch`. It is not exposed
+by `--tools` alone. The host/client must explicitly pass `--allow-mutations`,
+and every invocation still requires an exact preview, human approval, precondition
+hash verification, atomic file replacement, and a single-use approval record.
+Prompt text such as "use a tool" or "edit this file" never authorizes mutation.
+
+```bash
+val ai tools run workspace.patch '{"path":"README.md","operations":[{"expected_text":"old","replacement_text":"new"}]}' --allow-mutations
+val ai approvals list
+val ai approvals show <approval-id>
+val ai approvals deny <approval-id>
+```
+
+`workspace.patch` only performs exact text replacement inside a registered
+workspace. The shared workspace path policy denies sensitive files, binary
+files, absolute paths, parent traversal, and symlink traversal. Approval and
+execution audit rows store metadata such as hashes, path, status, timing, and
+line counts; they do not store raw prompts, file contents, or patch bodies.
+
 Tool controls are configured with `VALHALLA_AI_TOOLS_ENABLED`,
 `VALHALLA_AI_MAX_TOOL_CALLS_PER_REQUEST`,
 `VALHALLA_AI_TOOL_RESULT_MAX_CHARS`, and
-`VALHALLA_AI_TOOL_TIMEOUT_SECONDS`.
+`VALHALLA_AI_TOOL_TIMEOUT_SECONDS`. Mutation approval expiry is controlled by
+`VALHALLA_AI_TOOL_APPROVAL_TTL_SECONDS`.
 
 For local performance work, `val ai benchmark "..."` runs the same local
 orchestration path but prints metadata only: retrieval time, context size,

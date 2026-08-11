@@ -53,6 +53,7 @@ class CapabilityService:
         knowledge = workspace_status["knowledge"] if workspace_status else None
         indexed = bool(knowledge and knowledge["documents"] > 0 and knowledge["chunks"] > 0)
         tools = self.tool_registry.list()
+        mutating_tools = [tool for tool in tools if tool.risk == "MUTATING"]
         capabilities = [
             CapabilityItem(
                 key="local_inference",
@@ -142,9 +143,19 @@ class CapabilityService:
             CapabilityItem(
                 key="mutation",
                 name="Mutation",
-                state="NOT_IMPLEMENTED",
-                enabled=False,
-                available=False,
+                state=(
+                    "ENABLED"
+                    if self.settings.tools.enabled and mutating_tools
+                    else "NOT_IMPLEMENTED"
+                    if not mutating_tools
+                    else "DISABLED"
+                ),
+                enabled=self.settings.tools.enabled and bool(mutating_tools),
+                available=self.settings.tools.enabled and bool(mutating_tools),
+                details={
+                    "approval": "required",
+                    "mutating_tools": len(mutating_tools),
+                },
             ),
             CapabilityItem(
                 key="shell_execution",

@@ -40,7 +40,7 @@ from valhalla_ai.providers.litellm import LiteLLMProvider
 from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.storage.knowledge import KnowledgeRepository
 from valhalla_ai.storage.repository import TelemetryRepository
-from valhalla_ai.storage.tools import ToolExecutionRepository
+from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
 from valhalla_ai.storage.workspace import WorkspaceRepository
 from valhalla_ai.tools.builtins import build_tool_registry
 from valhalla_ai.tools.executor import ToolExecutor
@@ -77,8 +77,10 @@ def create_app() -> FastAPI:
             ),
             ToolPolicy(),
             ToolExecutionRepository(settings.storage.database_path),
+            ToolApprovalRepository(settings.storage.database_path),
             timeout_seconds=settings.tools.timeout_seconds,
             result_max_chars=settings.tools.result_max_chars,
+            approval_ttl_seconds=settings.tools.approval_ttl_seconds,
         )
         service = OrchestrationService(
             settings,
@@ -123,8 +125,10 @@ def create_test_app(settings, provider, cloud_provider=None) -> FastAPI:
         ),
         ToolPolicy(),
         ToolExecutionRepository(settings.storage.database_path),
+        ToolApprovalRepository(settings.storage.database_path),
         timeout_seconds=settings.tools.timeout_seconds,
         result_max_chars=settings.tools.result_max_chars,
+        approval_ttl_seconds=settings.tools.approval_ttl_seconds,
     )
     api.state.service = OrchestrationService(
         settings,

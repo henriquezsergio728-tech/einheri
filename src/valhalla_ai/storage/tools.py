@@ -58,5 +58,84 @@ class ToolExecutionRepository:
         return [dict(row) for row in rows]
 
 
+class ToolApprovalRepository:
+    def __init__(self, database_path: Path) -> None:
+        self.database_path = database_path
+        initialize(database_path)
+
+    def create(self, record: dict[str, Any]) -> None:
+        with connect(self.database_path) as connection:
+            connection.execute(
+                """
+                INSERT INTO tool_approvals (
+                  approval_id, request_id, tool_call_id, workspace_id, tool_name, risk,
+                  invocation_hash, preview_hash, precondition_hash, state, created_at,
+                  expires_at, decided_at, consumed_at, metadata_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["approval_id"],
+                    record["request_id"],
+                    record["tool_call_id"],
+                    record.get("workspace_id"),
+                    record["tool_name"],
+                    record["risk"],
+                    record["invocation_hash"],
+                    record["preview_hash"],
+                    record["precondition_hash"],
+                    record["state"],
+                    record["created_at"],
+                    record["expires_at"],
+                    record.get("decided_at"),
+                    record.get("consumed_at"),
+                    _json(record.get("metadata", {})),
+                ),
+            )
+
+    def get(self, approval_id: str) -> dict[str, Any] | None:
+        with connect(self.database_path) as connection:
+            row = connection.execute(
+                """
+                SELECT approval_id, request_id, tool_call_id, workspace_id, tool_name, risk,
+                       invocation_hash, preview_hash, precondition_hash, state, created_at,
+                       expires_at, decided_at, consumed_at, metadata_json
+                FROM tool_approvals
+                WHERE approval_id = ?
+                """,
+                (approval_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_state(self, approval_id: str, state: str, *, field: str | None = None) -> None:
+        column = {"decided_at", "consumed_at"}.intersection({field or ""})
+        timestamp_column = next(iter(column), None)
+        assignment = "state = ?"
+        values: list[Any] = [state]
+        if timestamp_column:
+            assignment += f", {timestamp_column} = datetime('now')"
+        values.append(approval_id)
+        with connect(self.database_path) as connection:
+            connection.execute(
+                f"UPDATE tool_approvals SET {assignment} WHERE approval_id = ?",
+                values,
+            )
+
+    def recent(self, limit: int = 20) -> list[dict[str, Any]]:
+        with connect(self.database_path) as connection:
+            rows = connection.execute(
+                """
+                SELECT approval_id, request_id, tool_call_id, workspace_id, tool_name, risk,
+                       invocation_hash, preview_hash, precondition_hash, state, created_at,
+                       expires_at, decided_at, consumed_at, metadata_json
+                FROM tool_approvals
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+
 def _json(value: dict[str, Any]) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))

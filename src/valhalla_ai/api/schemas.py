@@ -136,6 +136,7 @@ class ChatRequest(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     knowledge: KnowledgeRequest | None = None
     tools_enabled: bool = False
+    allow_mutations: bool = False
 
     @model_validator(mode="after")
     def metadata_is_object(self) -> ChatRequest:
