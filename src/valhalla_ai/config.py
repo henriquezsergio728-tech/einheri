@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -240,6 +241,88 @@ class ToolConfig(BaseModel):
     approval_ttl_seconds: int = Field(default=300, ge=30, le=3600)
 
 
+class McpToolImportConfig(BaseModel):
+    enabled: bool = True
+    remote_name: str
+    risk: Literal["READ_ONLY", "MUTATING", "EXTERNAL", "PRIVILEGED"]
+    workspace_required: bool = False
+
+    @field_validator("remote_name")
+    @classmethod
+    def valid_remote_tool_name(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean or len(clean) > 96:
+            raise ValueError("MCP remote tool names must be 1-96 characters")
+        if any(char in clean for char in "\x00\r\n/\\"):
+            raise ValueError("MCP remote tool names contain invalid characters")
+        return clean
+
+
+class McpServerConfig(BaseModel):
+    name: str
+    enabled: bool = True
+    transport: Literal["stdio"] = "stdio"
+    command: str
+    args: list[str] = Field(default_factory=list)
+    cwd: Path | None = None
+    env: dict[str, str] = Field(default_factory=dict)
+    tools: list[McpToolImportConfig] = Field(default_factory=list)
+    startup_timeout_seconds: float = Field(default=5, gt=0, le=30)
+    call_timeout_seconds: float = Field(default=5, gt=0, le=60)
+    result_max_chars: int = Field(default=6000, ge=500, le=64000)
+
+    @field_validator("name")
+    @classmethod
+    def valid_server_name(cls, value: str) -> str:
+        clean = value.strip()
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", clean):
+            raise ValueError("MCP server names must match [a-z][a-z0-9_-]{0,31}")
+        return clean
+
+    @field_validator("command")
+    @classmethod
+    def command_not_remote_or_shell(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean:
+            raise ValueError("MCP command cannot be empty")
+        if "://" in clean:
+            raise ValueError("remote MCP URLs are not supported in Phase 4D")
+        if any(token in clean for token in (";", "|", "&", "$(", "`", "\n")):
+            raise ValueError("MCP command must be an executable path/name, not shell syntax")
+        return clean
+
+    @field_validator("args")
+    @classmethod
+    def args_are_plain_argv(cls, values: list[str]) -> list[str]:
+        for value in values:
+            if "\x00" in value or "\n" in value:
+                raise ValueError("MCP argv entries cannot contain control characters")
+        return values
+
+    @model_validator(mode="after")
+    def unique_tool_names(self) -> McpServerConfig:
+        names = [tool.remote_name for tool in self.tools]
+        if len(set(names)) != len(names):
+            raise ValueError("MCP server tool imports must be unique per server")
+        return self
+
+
+class McpConfig(BaseModel):
+    enabled: bool = False
+    servers: list[McpServerConfig] = Field(default_factory=list)
+    max_tools_per_server: int = Field(default=32, ge=1, le=128)
+    max_schema_chars: int = Field(default=12000, ge=1000, le=64000)
+    max_description_chars: int = Field(default=500, ge=80, le=4000)
+    stderr_max_chars: int = Field(default=4000, ge=0, le=64000)
+
+    @model_validator(mode="after")
+    def unique_servers(self) -> McpConfig:
+        names = [server.name for server in self.servers]
+        if len(set(names)) != len(names):
+            raise ValueError("MCP server names must be unique")
+        return self
+
+
 class Settings(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8090, ge=1, le=65535)
@@ -256,6 +339,7 @@ class Settings(BaseModel):
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
     tools: ToolConfig = Field(default_factory=ToolConfig)
+    mcp: McpConfig = Field(default_factory=McpConfig)
 
     @field_validator("profile")
     @classmethod
@@ -503,6 +587,12 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("tools", {})["timeout_seconds"] = float(value)
     if value := env.get("VALHALLA_AI_TOOL_APPROVAL_TTL_SECONDS"):
         merged.setdefault("tools", {})["approval_ttl_seconds"] = int(value)
+    if value := env.get("VALHALLA_AI_MCP_ENABLED"):
+        merged.setdefault("mcp", {})["enabled"] = _parse_scalar(value)
+    if value := env.get("VALHALLA_AI_MCP_SERVERS_JSON"):
+        import json
+
+        merged.setdefault("mcp", {})["servers"] = json.loads(value)
     return merged
 
 

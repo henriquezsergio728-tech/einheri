@@ -18,6 +18,8 @@ from valhalla_ai.config import Settings, load_settings
 from valhalla_ai.evaluation.retrieval import evaluate_retrieval
 from valhalla_ai.git_inspection import GitAdapter
 from valhalla_ai.knowledge.service import KnowledgeService
+from valhalla_ai.mcp_gateway.client import LocalStdioMcpClient
+from valhalla_ai.mcp_gateway.tools import import_mcp_tools
 from valhalla_ai.orchestration.router import DeterministicRouter
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
 from valhalla_ai.providers.litellm import LiteLLMProvider
@@ -40,12 +42,14 @@ tools_app = typer.Typer(help="Controlled read-only tool commands.")
 approvals_app = typer.Typer(help="Durable mutation approval records.")
 inspect_app = typer.Typer(help="Deterministic read-only inspection commands.")
 git_app = typer.Typer(help="Read-only Git inspection commands.")
+mcp_app = typer.Typer(help="Local stdio MCP server commands.")
 app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(tools_app, name="tools")
 app.add_typer(approvals_app, name="approvals")
 app.add_typer(inspect_app, name="inspect")
 app.add_typer(git_app, name="git")
+app.add_typer(mcp_app, name="mcp")
 
 INTERACTIVE_GROUNDED_TOP_K = 3
 INTERACTIVE_GROUNDED_CONTEXT_CHARS = 4000
@@ -69,8 +73,10 @@ async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProv
         KnowledgeRepository(settings.storage.database_path),
         provider,
     )
+    registry = build_tool_registry(settings, _workspace_repo(settings), knowledge_service, provider)
+    await import_mcp_tools(settings, registry)
     tool_executor = ToolExecutor(
-        build_tool_registry(settings, _workspace_repo(settings), knowledge_service, provider),
+        registry,
         ToolPolicy(),
         ToolExecutionRepository(settings.storage.database_path),
         ToolApprovalRepository(settings.storage.database_path),
@@ -106,8 +112,10 @@ def _new_knowledge_service(settings: Settings) -> tuple[KnowledgeService, Ollama
 
 async def _tool_executor(settings: Settings) -> tuple[ToolExecutor, OllamaProvider]:
     service, provider = await _knowledge_service(settings)
+    registry = build_tool_registry(settings, _workspace_repo(settings), service, provider)
+    await import_mcp_tools(settings, registry)
     executor = ToolExecutor(
-        build_tool_registry(settings, _workspace_repo(settings), service, provider),
+        registry,
         ToolPolicy(),
         ToolExecutionRepository(settings.storage.database_path),
         ToolApprovalRepository(settings.storage.database_path),
@@ -261,6 +269,14 @@ def _git_adapter(settings: Settings, workspace: Workspace) -> GitAdapter:
     return GitAdapter(root, _workspace_path_policy(settings, root))
 
 
+def _mcp_server(settings: Settings, name: str):
+    for server in settings.mcp.servers:
+        if server.name == name:
+            return server
+    typer.echo("MCP server not configured", err=True)
+    raise typer.Exit(1)
+
+
 async def _capability_report(
     settings: Settings,
     provider: OllamaProvider,
@@ -273,6 +289,7 @@ async def _capability_report(
     )
     workspace_repo = _workspace_repo(settings)
     registry = build_tool_registry(settings, workspace_repo, knowledge_service, provider)
+    await import_mcp_tools(settings, registry)
     service = CapabilityService(settings, provider, workspace_repo, registry)
     return await service.report(workspace)
 
@@ -308,6 +325,7 @@ def _inspect_workspace_data(settings: Settings, workspace: Workspace | None) -> 
     service, provider = _new_knowledge_service(settings)
     try:
         registry = build_tool_registry(settings, _workspace_repo(settings), service, provider)
+        asyncio.run(import_mcp_tools(settings, registry))
         tools = [spec.name for spec in registry.list()]
     finally:
         asyncio.run(provider.close())
@@ -657,9 +675,129 @@ def tools_list(as_json: Annotated[bool, typer.Option("--json")] = False) -> None
                 typer.echo(
                     f"{spec['name']}\t{spec['risk']}\t"
                     f"workspace_required={spec['workspace_required']}\t"
-                    f"enabled={spec['enabled']}"
+                    f"enabled={spec['enabled']}\t"
+                    f"{spec.get('origin') or spec.get('backend', 'native')}"
                 )
         return 0
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@mcp_app.command("list")
+def mcp_list(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """List configured local stdio MCP servers."""
+    settings = load_settings()
+    data = [
+        {
+            "name": server.name,
+            "transport": server.transport,
+            "enabled": server.enabled,
+            "configured_tools": len(server.tools),
+        }
+        for server in settings.mcp.servers
+    ]
+    if as_json:
+        _print_json({"enabled": settings.mcp.enabled, "servers": data})
+        return
+    typer.echo(f"mcp: {'enabled' if settings.mcp.enabled else 'disabled'}")
+    for item in data:
+        typer.echo(
+            f"{item['name']}\t{item['transport']}\t"
+            f"enabled={item['enabled']}\tconfigured_tools={item['configured_tools']}"
+        )
+
+
+@mcp_app.command("inspect")
+def mcp_inspect(
+    server_name: Annotated[str, typer.Argument(help="Configured MCP server name.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Inspect configured MCP server policy without exposing secrets."""
+    settings = load_settings()
+    server = _mcp_server(settings, server_name)
+    data = {
+        "name": server.name,
+        "transport": server.transport,
+        "enabled": server.enabled,
+        "command": Path(server.command).name,
+        "args_count": len(server.args),
+        "cwd": server.cwd.as_posix() if server.cwd else None,
+        "env_keys": sorted(server.env),
+        "tools": [tool.model_dump() for tool in server.tools],
+    }
+    if as_json:
+        _print_json(data)
+        return
+    typer.echo(f"server: {data['name']}")
+    typer.echo(f"transport: {data['transport']}")
+    typer.echo(f"enabled: {data['enabled']}")
+    typer.echo(f"command: {data['command']}")
+    typer.echo(f"env keys: {', '.join(data['env_keys']) if data['env_keys'] else 'none'}")
+    for tool in data["tools"]:
+        typer.echo(
+            f"{tool['remote_name']}\t{tool['risk']}\t"
+            f"enabled={tool['enabled']}\tworkspace_required={tool['workspace_required']}"
+        )
+
+
+@mcp_app.command("tools")
+def mcp_tools(
+    server_name: Annotated[str, typer.Argument(help="Configured MCP server name.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Discover advertised tools from a configured MCP server without executing them."""
+
+    async def run() -> int:
+        settings = load_settings()
+        server = _mcp_server(settings, server_name)
+        client = LocalStdioMcpClient(
+            server,
+            max_schema_chars=settings.mcp.max_schema_chars,
+            max_description_chars=settings.mcp.max_description_chars,
+            stderr_max_chars=settings.mcp.stderr_max_chars,
+        )
+        descriptors = await client.discover(settings.mcp.max_tools_per_server)
+        data = [descriptor.model_dump() for descriptor in descriptors]
+        if as_json:
+            _print_json(data)
+        else:
+            for item in data:
+                status = "IMPORTED" if item["enabled"] else item["blocked_reason"] or "BLOCKED"
+                typer.echo(
+                    f"{item['remote_name']}\t{item['valhalla_name']}\t"
+                    f"{item['risk']}\t{status}\t{item['description'][:80]}"
+                )
+        return 0
+
+    raise typer.Exit(asyncio.run(run()))
+
+
+@mcp_app.command("doctor")
+def mcp_doctor(
+    server_name: Annotated[str, typer.Argument(help="Configured MCP server name.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Check local stdio MCP configuration and discovery without calling tools."""
+
+    async def run() -> int:
+        settings = load_settings()
+        server = _mcp_server(settings, server_name)
+        client = LocalStdioMcpClient(
+            server,
+            max_schema_chars=settings.mcp.max_schema_chars,
+            max_description_chars=settings.mcp.max_description_chars,
+            stderr_max_chars=settings.mcp.stderr_max_chars,
+        )
+        health = await client.health()
+        data = {"server": server.name, "enabled": server.enabled, "health": health}
+        if as_json:
+            _print_json(data)
+        else:
+            typer.echo(f"server: {server.name}")
+            typer.echo(f"health: {'PASS' if health['ok'] else 'FAIL'}")
+            if not health["ok"]:
+                typer.echo(f"error: {health.get('error_code')}", err=True)
+        return 0 if health["ok"] else 1
 
     raise typer.Exit(asyncio.run(run()))
 
@@ -1737,6 +1875,7 @@ def doctor(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
                 provider,
             )
             registry = build_tool_registry(settings, _workspace_repo(settings), service, provider)
+            await import_mcp_tools(settings, registry)
             checks.append(
                 {
                     "name": "Tool registry",

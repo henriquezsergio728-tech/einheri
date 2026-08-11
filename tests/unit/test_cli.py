@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import subprocess
+import sys
+import sysconfig
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -101,7 +103,9 @@ def test_cli_tools_list_uses_registry(monkeypatch):
     result = CliRunner().invoke(cli_main.app, ["tools", "list"])
 
     assert result.exit_code == 0
-    assert "workspace.info\tREAD_ONLY\tworkspace_required=True\tenabled=True" in result.output
+    assert "workspace.info\tREAD_ONLY\tworkspace_required=True\tenabled=True\tnative" in (
+        result.output
+    )
 
 
 def test_cli_approvals_metadata_commands(monkeypatch, tmp_path):
@@ -181,6 +185,26 @@ def _settings(tmp_path: Path) -> Settings:
     return Settings(storage={"database_path": tmp_path / "ai.db"})
 
 
+def _mcp_settings(tmp_path: Path) -> Settings:
+    server = Path(__file__).resolve().parents[1] / "fixtures" / "mcp" / "demo_server.py"
+    python = Path(sys.prefix) / "bin" / "python3"
+    return Settings(
+        storage={"database_path": tmp_path / "ai.db"},
+        mcp={
+            "enabled": True,
+            "servers": [
+                {
+                    "name": "demo",
+                    "command": python.as_posix() if python.exists() else sys.executable,
+                    "args": [server.as_posix()],
+                    "env": {"PYTHONPATH": sysconfig.get_paths()["purelib"]},
+                    "tools": [{"remote_name": "add", "risk": "READ_ONLY"}],
+                }
+            ],
+        },
+    )
+
+
 def test_cli_inspect_workspace(monkeypatch, tmp_path):
     settings = _settings(tmp_path)
     root = tmp_path / "repo"
@@ -246,3 +270,25 @@ def test_cli_git_commands(monkeypatch, tmp_path):
     assert "README.md" in diff.output
     assert log.exit_code == 0
     assert "initial" in log.output
+
+
+def test_cli_mcp_operator_commands(monkeypatch, tmp_path):
+    settings = _mcp_settings(tmp_path)
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+
+    listed = CliRunner().invoke(cli_main.app, ["mcp", "list"])
+    inspected = CliRunner().invoke(cli_main.app, ["mcp", "inspect", "demo"])
+    tools = CliRunner().invoke(cli_main.app, ["mcp", "tools", "demo"])
+    doctor = CliRunner().invoke(cli_main.app, ["mcp", "doctor", "demo"])
+
+    assert listed.exit_code == 0
+    assert "demo\tstdio" in listed.output
+    assert inspected.exit_code == 0
+    assert "command:" in inspected.output
+    assert "add\tREAD_ONLY" in inspected.output
+    assert tools.exit_code == 0
+    assert "add\tmcp.demo.add\tREAD_ONLY\tIMPORTED" in tools.output
+    assert "new_unconfigured" in tools.output
+    assert "UNCONFIGURED" in tools.output
+    assert doctor.exit_code == 0
+    assert "health: PASS" in doctor.output

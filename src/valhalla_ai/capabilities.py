@@ -54,6 +54,8 @@ class CapabilityService:
         indexed = bool(knowledge and knowledge["documents"] > 0 and knowledge["chunks"] > 0)
         tools = self.tool_registry.list()
         mutating_tools = [tool for tool in tools if tool.risk == "MUTATING"]
+        mcp_tools = [tool for tool in tools if tool.backend == "mcp"]
+        mcp_servers = [server for server in self.settings.mcp.servers if server.enabled]
         capabilities = [
             CapabilityItem(
                 key="local_inference",
@@ -167,9 +169,20 @@ class CapabilityService:
             CapabilityItem(
                 key="mcp",
                 name="MCP",
-                state="NOT_IMPLEMENTED",
-                enabled=False,
-                available=False,
+                state=(
+                    "ENABLED"
+                    if self.settings.mcp.enabled and mcp_servers and mcp_tools
+                    else "DISABLED"
+                    if not self.settings.mcp.enabled
+                    else "UNAVAILABLE"
+                ),
+                enabled=self.settings.mcp.enabled,
+                available=self.settings.mcp.enabled and bool(mcp_servers) and bool(mcp_tools),
+                details={
+                    "local_stdio_servers": len(mcp_servers),
+                    "imported_tools": len(mcp_tools),
+                    "remote_http": "NOT_IMPLEMENTED",
+                },
             ),
         ]
         return CapabilityReport(

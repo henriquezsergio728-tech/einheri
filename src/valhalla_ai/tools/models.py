@@ -66,6 +66,8 @@ class ToolSpec(BaseModel):
     mutates: bool = False
     approval: ToolPermission = ToolPermission.AUTO
     enabled: bool = True
+    backend: str = "native"
+    origin: str | None = None
 
 
 class ToolInvocation(BaseModel):

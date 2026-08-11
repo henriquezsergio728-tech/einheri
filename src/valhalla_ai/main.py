@@ -35,6 +35,7 @@ from valhalla_ai.api.routes_workspaces import router as workspace_router
 from valhalla_ai.config import SERVICE_NAME, get_settings
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.logging import configure_logging
+from valhalla_ai.mcp_gateway.tools import import_mcp_tools
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
 from valhalla_ai.providers.litellm import LiteLLMProvider
 from valhalla_ai.providers.ollama import OllamaProvider
@@ -68,13 +69,15 @@ def create_app() -> FastAPI:
             KnowledgeRepository(settings.storage.database_path),
             provider,
         )
+        registry = build_tool_registry(
+            settings,
+            WorkspaceRepository(settings.storage.database_path),
+            knowledge_service,
+            provider,
+        )
+        await import_mcp_tools(settings, registry)
         tool_executor = ToolExecutor(
-            build_tool_registry(
-                settings,
-                WorkspaceRepository(settings.storage.database_path),
-                knowledge_service,
-                provider,
-            ),
+            registry,
             ToolPolicy(),
             ToolExecutionRepository(settings.storage.database_path),
             ToolApprovalRepository(settings.storage.database_path),

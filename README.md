@@ -323,6 +323,9 @@ val ai inspect workspace
 val ai git status
 val ai git diff --stat
 val ai git log --limit 5
+val ai mcp list
+val ai mcp inspect demo
+val ai mcp tools demo
 val ai tools list
 val ai tools run workspace.info
 val ai tools run workspace.files '{"path":"services/ai","depth":1,"limit":10}'
@@ -365,6 +368,21 @@ workspace. The shared workspace path policy denies sensitive files, binary
 files, absolute paths, parent traversal, and symlink traversal. Approval and
 execution audit rows store metadata such as hashes, path, status, timing, and
 line counts; they do not store raw prompts, file contents, or patch bodies.
+
+Phase 4D makes Valhalla an MCP host/client for explicitly configured local stdio
+MCP servers. MCP is an interoperability boundary, not an authorization boundary:
+server tool names, descriptions, annotations, schemas, and results are treated
+as untrusted data. Discovery does not import tools by itself. Operators must
+configure each server and allowlist each imported tool with a Valhalla risk
+classification. Imported tools appear in the normal tool registry as
+`mcp.<server>.<tool>` and still pass through policy, limits, audit, and the
+existing approval model.
+
+Phase 4D intentionally supports local stdio MCP only. Remote HTTP MCP, OAuth,
+SSE, and exposing Valhalla itself as an MCP server are deferred. The model cannot
+choose MCP executables, argv, cwd, or environment; those come only from operator
+configuration. MCP subprocesses receive a minimal environment plus explicitly
+configured values, not the full host environment.
 
 Tool controls are configured with `VALHALLA_AI_TOOLS_ENABLED`,
 `VALHALLA_AI_MAX_TOOL_CALLS_PER_REQUEST`,
