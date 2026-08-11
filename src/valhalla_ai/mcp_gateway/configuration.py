@@ -415,7 +415,7 @@ def resolve_executable(command: str) -> str:
         path = Path(clean).expanduser()
         if not path.exists() or not path.is_file():
             raise McpConfigurationError("MCP_EXECUTABLE_NOT_FOUND", "MCP executable not found.")
-        return path.resolve().as_posix()
+        return path.absolute().as_posix()
     resolved = shutil.which(clean)
     if resolved is None:
         raise McpConfigurationError("MCP_EXECUTABLE_NOT_FOUND", "MCP executable not found.")

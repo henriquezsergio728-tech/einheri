@@ -1046,7 +1046,6 @@ dependencies = [
     { name = "httpx" },
     { name = "mcp" },
     { name = "pydantic" },
-    { name = "trio" },
     { name = "typer" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -1056,6 +1055,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
+    { name = "trio" },
 ]
 
 [package.metadata]
@@ -1067,7 +1067,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.2.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5.0" },
-    { name = "trio", specifier = ">=0.28" },
+    { name = "trio", marker = "extra == 'dev'", specifier = ">=0.28" },
     { name = "typer", specifier = ">=0.12.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0" },
 ]

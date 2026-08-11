@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -763,7 +764,7 @@ async def test_git_tools_are_read_only_and_bounded(tmp_path):
         check=True,
         capture_output=True,
     )
-    (root / "README.md").write_text("hello\nchanged\n", encoding="utf-8")
+    (root / "README.md").write_text("hello\n" + ("changed\n" * 600), encoding="utf-8")
     (root / "new.txt").write_text("new\n", encoding="utf-8")
 
     workspace_repo = WorkspaceRepository(settings.storage.database_path)
@@ -1037,7 +1038,7 @@ async def test_orchestration_engineering_tools_round_trip(tmp_path):
         check=True,
         capture_output=True,
     )
-    (root / "README.md").write_text("hello\nchanged\n", encoding="utf-8")
+    (root / "README.md").write_text("hello\n" + ("changed\n" * 600), encoding="utf-8")
     provider = MultiToolProvider(
         [
             ProviderToolCall(tool_call_id="caps", name="system.capabilities", arguments={}),
@@ -1099,6 +1100,17 @@ async def test_orchestration_engineering_tools_round_trip(tmp_path):
         "git.diff",
     ]
     assert all(call.status == "succeeded" for call in response.tools.calls)
+    continuation = provider.requests[1].messages[-1].content
+    assert len(continuation) < 4000
+    assert '"tool_name": "git.diff"' in continuation
+    assert '"truncated": true' in continuation
+    assert '"original_chars":' in continuation
+    assert '"returned_chars":' in continuation
+    payload = json.loads(continuation.split(":\n", 1)[1])
+    diff_result = next(item for item in payload if item["tool_name"] == "git.diff")
+    assert diff_result["content"]["truncated"] is True
+    assert diff_result["content"]["returned_chars"] <= 500
+    assert diff_result["returned_chars"] <= settings.tools.result_max_chars
 
 
 @pytest.mark.asyncio

@@ -192,8 +192,10 @@ def _mcp_settings(tmp_path: Path) -> Settings:
             "servers": [
                 {
                     "name": "demo",
-                    "command": "uv",
-                    "args": ["run", "python", server.as_posix()],
+                    "command": (
+                        Path(__file__).resolve().parents[2] / ".venv" / "bin" / "python"
+                    ).as_posix(),
+                    "args": [server.as_posix()],
                     "cwd": Path(__file__).resolve().parents[2],
                     "tools": [{"remote_name": "add", "risk": "READ_ONLY"}],
                 }
@@ -309,11 +311,7 @@ def test_cli_mcp_persistent_lifecycle(monkeypatch, tmp_path):
             "add",
             "demo",
             "--command",
-            "uv",
-            "--arg",
-            "run",
-            "--arg",
-            "python",
+            (project_root / ".venv" / "bin" / "python").as_posix(),
             "--arg",
             server.as_posix(),
             "--cwd",

@@ -122,10 +122,12 @@ class LocalStdioMcpClient:
 
     async def _session_request(self, operation: str, params: dict[str, Any], timeout: float) -> Any:
         executable = _resolve_executable(self.server.command)
+        env = _minimal_env(self.server.env)
+        _preserve_python_venv(executable, env)
         server_params = StdioServerParameters(
             command=executable,
             args=self.server.args,
-            env=_minimal_env(self.server.env),
+            env=env,
             cwd=self.server.cwd or Path.cwd(),
         )
         try:
@@ -157,7 +159,7 @@ def _resolve_executable(command: str) -> str:
         path = Path(command).expanduser()
         if not path.exists():
             raise McpClientError("MCP_EXECUTABLE_NOT_FOUND", "MCP executable not found.")
-        return str(path.resolve())
+        return str(path.absolute())
     resolved = shutil.which(command, path=os.environ.get("PATH", ""))
     if resolved is None:
         raise McpClientError("MCP_EXECUTABLE_NOT_FOUND", "MCP executable not found.")
@@ -167,12 +169,34 @@ def _resolve_executable(command: str) -> str:
 def _minimal_env(configured: dict[str, str]) -> dict[str, str]:
     env = {
         "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", ""),
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+        "TMPDIR": os.environ.get("TMPDIR", ""),
+        "UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR", ""),
     }
     if sys.platform != "win32":
         env.pop("SYSTEMROOT", None)
     env.update(configured)
     return {key: value for key, value in env.items() if value is not None}
+
+
+def _preserve_python_venv(executable: str, env: dict[str, str]) -> None:
+    path = Path(executable)
+    if path.name not in {"python", "python3"} or path.parent.name != "bin":
+        return
+    venv = path.parent.parent
+    site_packages = (
+        venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    )
+    if not site_packages.is_dir():
+        return
+    env.setdefault("VIRTUAL_ENV", venv.as_posix())
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        f"{site_packages.as_posix()}{os.pathsep}{existing}"
+        if existing
+        else site_packages.as_posix()
+    )
 
 
 def _bounded_schema(value: Any, max_chars: int) -> dict[str, Any]:

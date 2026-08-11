@@ -456,21 +456,6 @@ def _workspace_policy(settings: Settings, root: Path) -> WorkspacePathPolicy:
     )
 
 
-def _safe_workspace_path(root: Path, value: str) -> Path:
-    raw = value.strip() or "."
-    if raw == "/":
-        raise ValueError("workspace path may not be /")
-    candidate = Path(raw)
-    if candidate.is_absolute():
-        raise ValueError("workspace path must be relative")
-    if ".." in candidate.parts:
-        raise ValueError("workspace path may not contain parent traversal")
-    resolved = (root / candidate).resolve()
-    if not is_relative_to(resolved, root):
-        raise ValueError("workspace path escapes workspace root")
-    return resolved
-
-
 def _walk(start: Path, root: Path, depth: int) -> list[Path]:
     if not start.is_dir():
         return [start]

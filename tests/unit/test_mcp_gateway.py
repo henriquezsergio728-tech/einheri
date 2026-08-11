@@ -11,7 +11,7 @@ from tests.fixtures.fakes import FakeProvider
 from valhalla_ai.api.schemas import ChatMessage, ChatRequest, Usage
 from valhalla_ai.config import Settings
 from valhalla_ai.knowledge.service import KnowledgeService
-from valhalla_ai.mcp_gateway.client import LocalStdioMcpClient, McpClientError
+from valhalla_ai.mcp_gateway.client import LocalStdioMcpClient, McpClientError, _minimal_env
 from valhalla_ai.mcp_gateway.configuration import (
     McpConfigurationError,
     McpConfigurationService,
@@ -38,11 +38,11 @@ def _project_root() -> Path:
 
 
 def _python_command() -> str:
-    return "uv"
+    return (_project_root() / ".venv" / "bin" / "python").as_posix()
 
 
 def _server_args() -> list[str]:
-    return ["run", "python", _server_script().as_posix()]
+    return [_server_script().as_posix()]
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -136,6 +136,17 @@ def test_mcp_config_rejects_remote_urls_and_duplicates(tmp_path):
         )
 
 
+def test_mcp_minimal_env_preserves_runtime_cache_without_cloud_secrets(monkeypatch):
+    monkeypatch.setenv("UV_CACHE_DIR", "/tmp/valhalla-uv-cache")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+
+    env = _minimal_env({"CHILD_FLAG": "1"})
+
+    assert env["UV_CACHE_DIR"] == "/tmp/valhalla-uv-cache"
+    assert env["CHILD_FLAG"] == "1"
+    assert "OPENAI_API_KEY" not in env
+
+
 @pytest.mark.asyncio
 async def test_persistent_mcp_lifecycle_restart_and_disable(tmp_path):
     settings = _persistent_settings(tmp_path)
@@ -175,6 +186,24 @@ async def test_persistent_mcp_lifecycle_restart_and_disable(tmp_path):
     service.set_enabled("demo", True)
     reenabled_registry = await _persistent_registry(settings, FakeProvider())
     assert reenabled_registry.get("mcp.demo.add") is not None
+
+
+@pytest.mark.asyncio
+async def test_persistent_cached_import_does_not_spawn_mcp(tmp_path, monkeypatch):
+    settings = _persistent_settings(tmp_path)
+    service = McpConfigurationService(settings)
+    service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
+    await service.refresh("demo")
+    service.allow_tool("demo", "add", "READ_ONLY")
+    service.set_enabled("demo", True)
+
+    async def fail_discover(*_args, **_kwargs):
+        raise AssertionError("cached import should not discover live MCP tools")
+
+    monkeypatch.setattr(LocalStdioMcpClient, "discover", fail_discover)
+    registry = await _persistent_registry(settings, FakeProvider())
+
+    assert registry.get("mcp.demo.add") is not None
 
 
 @pytest.mark.asyncio
