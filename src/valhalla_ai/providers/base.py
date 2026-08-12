@@ -30,6 +30,7 @@ class ProviderChatRequest(BaseModel):
     top_k: int | None = None
     format: dict[str, Any] | str | None = None
     tools: list[dict[str, Any]] | None = None
+    keep_alive: str | int | None = None
 
 
 class ProviderToolCall(BaseModel):
@@ -48,6 +49,12 @@ class ProviderChatResponse(BaseModel):
     generation_ms: int | None = None
     load_ms: int | None = None
     provider_reported_total_ms: int | None = None
+    prompt_eval_count: int | None = None
+    eval_count: int | None = None
+    prompt_eval_duration_ms: int | None = None
+    eval_duration_ms: int | None = None
+    load_duration_ms: int | None = None
+    total_duration_ms: int | None = None
     provider_request_id: str | None = None
     provider_reported_cost_usd: Decimal | None = None
     actual_cost_usd: Decimal | None = None
@@ -58,6 +65,7 @@ class ProviderChatResponse(BaseModel):
 class ProviderEmbeddingRequest(BaseModel):
     model: str
     texts: list[str]
+    keep_alive: str | int | None = None
 
 
 class ProviderEmbeddingResponse(BaseModel):

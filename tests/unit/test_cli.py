@@ -106,6 +106,18 @@ def test_cli_tools_list_uses_registry(monkeypatch):
     )
 
 
+def test_cli_perf_status_reports_policy(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+
+    result = CliRunner().invoke(cli_main.app, ["perf", "status", "--json"])
+
+    assert result.exit_code == 0
+    assert '"local-fast": "qwen3:4b-instruct"' in result.output
+    assert '"stores_prompt_or_response": false' in result.output
+    assert '"sent_explicitly": true' in result.output
+
+
 def test_cli_approvals_metadata_commands(monkeypatch, tmp_path):
     settings = _settings(tmp_path)
     repo = ToolApprovalRepository(settings.storage.database_path)

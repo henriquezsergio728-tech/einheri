@@ -311,7 +311,11 @@ class KnowledgeService:
     async def _embed(self, texts: list[str]) -> dict[str, Any]:
         try:
             response = await self.embedding_provider.embed(
-                ProviderEmbeddingRequest(model=self.settings.models.embedding, texts=texts)
+                ProviderEmbeddingRequest(
+                    model=self.settings.models.embedding,
+                    texts=texts,
+                    keep_alive=self.settings.ollama.embedding_keep_alive,
+                )
             )
         except ProviderUnavailable as exc:
             raise OrchestrationError("OLLAMA_UNAVAILABLE", str(exc)) from exc

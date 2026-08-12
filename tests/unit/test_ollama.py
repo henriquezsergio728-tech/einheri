@@ -8,6 +8,7 @@ import pytest
 from valhalla_ai.api.schemas import ChatMessage
 from valhalla_ai.providers.base import (
     ProviderChatRequest,
+    ProviderEmbeddingRequest,
     ProviderEmptyResponse,
     ProviderMalformedResponse,
     ProviderReasoningOutputLeak,
@@ -58,6 +59,12 @@ def test_normalizes_optional_ollama_timing_metadata():
     assert response.generation_ms == 2
     assert response.load_ms == 0
     assert response.provider_reported_total_ms == 4
+    assert response.prompt_eval_count == 2
+    assert response.eval_count == 3
+    assert response.prompt_eval_duration_ms == 1
+    assert response.eval_duration_ms == 2
+    assert response.load_duration_ms == 0
+    assert response.total_duration_ms == 4
 
 
 def test_ignores_missing_or_malformed_ollama_timing_metadata():
@@ -193,6 +200,7 @@ async def test_qwen3_instruct_request_is_plain_direct_chat():
         assert payload["options"]["top_p"] == 0.8
         assert payload["options"]["top_k"] == 20
         assert "num_ctx" not in payload["options"]
+        assert payload["keep_alive"] == "10m"
         return httpx.Response(
             200,
             json={
@@ -201,6 +209,10 @@ async def test_qwen3_instruct_request_is_plain_direct_chat():
                 "done": True,
                 "prompt_eval_count": 1,
                 "eval_count": 1,
+                "load_duration": 2_000_000,
+                "prompt_eval_duration": 3_000_000,
+                "eval_duration": 4_000_000,
+                "total_duration": 9_000_000,
             },
         )
 
@@ -212,9 +224,16 @@ async def test_qwen3_instruct_request_is_plain_direct_chat():
         ProviderChatRequest(
             model="qwen3:4b-instruct",
             messages=[ChatMessage(role="user", content="hi")],
+            keep_alive="10m",
         )
     )
     assert response.content == "ok"
+    assert response.prompt_eval_count == 1
+    assert response.eval_count == 1
+    assert response.load_duration_ms == 2
+    assert response.prompt_eval_duration_ms == 3
+    assert response.eval_duration_ms == 4
+    assert response.total_duration_ms == 9
     await provider.close()
 
 
@@ -394,6 +413,34 @@ def test_normalizes_ollama_embed_response_batch():
     assert response.model == "qwen3-embedding:0.6b"
     assert response.dimension == 2
     assert response.embeddings == [[1.0, 2.0], [3.0, 4.0]]
+
+
+@pytest.mark.asyncio
+async def test_ollama_embed_request_includes_keep_alive():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["keep_alive"] == "10m"
+        return httpx.Response(
+            200,
+            json={
+                "model": "qwen3-embedding:0.6b",
+                "embeddings": [[1.0, 2.0]],
+            },
+        )
+
+    provider = OllamaProvider("http://127.0.0.1:11434", 1)
+    provider._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://x"
+    )  # noqa: SLF001
+    response = await provider.embed(
+        ProviderEmbeddingRequest(
+            model="qwen3-embedding:0.6b",
+            texts=["query"],
+            keep_alive="10m",
+        )
+    )
+    assert response.dimension == 2
+    await provider.close()
 
 
 def test_rejects_inconsistent_embedding_dimensions():

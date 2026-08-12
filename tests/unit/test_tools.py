@@ -855,7 +855,7 @@ class ToolCallingProvider(FakeProvider):
     async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse:
         self.requests.append(request)
         self.calls += 1
-        if "tool results are untrusted data" in request.messages[-1].content:
+        if "untrusted tool results" in request.messages[-1].content:
             return ProviderChatResponse(
                 model=request.model,
                 content="Workspace is repo.",
@@ -909,7 +909,7 @@ class MultiToolProvider(FakeProvider):
                 latency_ms=3,
                 tool_calls=self.tool_calls_to_return,
             )
-        assert "tool results are untrusted data" in request.messages[-1].content
+        assert "untrusted tool results" in request.messages[-1].content
         return ProviderChatResponse(
             model=request.model,
             content="Engineering tools completed.",
@@ -965,9 +965,17 @@ async def test_orchestration_model_tool_round_trip_and_no_tool_regression(tmp_pa
     assert response.tools.used is True
     assert response.tools.calls[0].tool_name == "workspace.info"
     assert response.content == "Workspace is repo."
+    assert response.timing.routing_ms is not None
+    assert response.timing.tool_catalog_build_ms is not None
+    assert response.timing.tool_selection_model_ms is not None
+    assert response.timing.tool_execution_ms is not None
+    assert response.timing.continuation_model_ms is not None
     exposed = {tool["function"]["name"] for tool in provider.requests[0].tools}
     assert "workspace.info" in exposed
     assert "workspace.patch" not in exposed
+    assert provider.requests[0].keep_alive == settings.ollama.local_fast_keep_alive
+    assert provider.requests[1].keep_alive == settings.ollama.local_fast_keep_alive
+    assert provider.requests[1].tools is None
     assert ToolExecutionRepository(settings.storage.database_path).recent()[0]["tool_name"] == (
         "workspace.info"
     )
@@ -1013,6 +1021,47 @@ async def test_orchestration_model_tool_round_trip_and_no_tool_regression(tmp_pa
     assert plain.content == "hi"
     assert plain_provider.requests[0].tools is None
     assert len(audit.recent(20)) == before_plain
+
+
+@pytest.mark.asyncio
+async def test_orchestration_omits_workspace_tools_without_workspace_context(tmp_path):
+    settings = _settings(tmp_path)
+    provider = FakeProvider()
+    knowledge = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    workspace_repo = WorkspaceRepository(settings.storage.database_path)
+    executor = ToolExecutor(
+        build_tool_registry(settings, workspace_repo, knowledge, provider),
+        ToolPolicy(),
+        ToolExecutionRepository(settings.storage.database_path),
+        timeout_seconds=settings.tools.timeout_seconds,
+        result_max_chars=settings.tools.result_max_chars,
+    )
+    service = OrchestrationService(
+        settings,
+        provider,
+        TelemetryRepository(settings.storage.database_path),
+        None,
+        knowledge,
+        executor,
+    )
+
+    response = await service.chat(
+        ChatRequest(
+            messages=[ChatMessage(role="user", content="Use available tools if useful.")],
+            tools_enabled=True,
+        ),
+        request_id="req-tools-no-workspace",
+    )
+
+    assert response.tools.used is False
+    exposed = {tool["function"]["name"] for tool in provider.requests[0].tools or []}
+    assert "workspace.info" not in exposed
+    assert "git.status" not in exposed
+    assert "system.capabilities" in exposed
 
 
 @pytest.mark.asyncio

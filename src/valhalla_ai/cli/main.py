@@ -15,33 +15,10 @@ from urllib.parse import urlparse
 import typer
 
 from valhalla_ai.api.schemas import ChatMessage, ChatRequest, KnowledgeRequest
-from valhalla_ai.capabilities import CapabilityReport, CapabilityService
 from valhalla_ai.config import Settings, load_settings
-from valhalla_ai.evaluation.retrieval import evaluate_retrieval
 from valhalla_ai.git_inspection import GitAdapter
-from valhalla_ai.knowledge.service import KnowledgeService
-from valhalla_ai.mcp_gateway.client import LocalStdioMcpClient
-from valhalla_ai.mcp_gateway.configuration import (
-    McpConfigurationError,
-    McpConfigurationService,
-)
-from valhalla_ai.mcp_gateway.tools import import_mcp_tools
-from valhalla_ai.mcp_server.authorization import (
-    McpClientAuthorizationError,
-    McpClientAuthorizationService,
-)
-from valhalla_ai.mcp_server.exports import McpServerExportError, McpServerExportService
-from valhalla_ai.mcp_server.server import (
-    McpServerHttpConfigError,
-    build_native_registry,
-    run_stdio,
-    run_streamable_http,
-    validate_http_bind,
-)
 from valhalla_ai.orchestration.router import DeterministicRouter
 from valhalla_ai.orchestration.service import OrchestrationError, OrchestrationService
-from valhalla_ai.providers.litellm import LiteLLMProvider
-from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.security.workspace_paths import WorkspacePathPolicy
 from valhalla_ai.storage.database import check_writable
 from valhalla_ai.storage.knowledge import KnowledgeRepository
@@ -53,7 +30,6 @@ from valhalla_ai.storage.mcp_server import (
 from valhalla_ai.storage.repository import BudgetRepository, TelemetryRepository
 from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
 from valhalla_ai.storage.workspace import Workspace, WorkspaceRepository
-from valhalla_ai.tools.builtins import build_tool_registry
 from valhalla_ai.tools.executor import ToolExecutor
 from valhalla_ai.tools.models import MutationPreview, ToolExecutionContext, ToolInvocation
 from valhalla_ai.tools.policy import ToolPolicy
@@ -65,6 +41,7 @@ tools_app = typer.Typer(help="Controlled read-only tool commands.")
 approvals_app = typer.Typer(help="Durable mutation approval records.")
 inspect_app = typer.Typer(help="Deterministic read-only inspection commands.")
 git_app = typer.Typer(help="Read-only Git inspection commands.")
+perf_app = typer.Typer(help="AI performance diagnostics and baselines.")
 mcp_app = typer.Typer(help="Local stdio MCP server commands.")
 mcp_server_app = typer.Typer(help="Valhalla inbound MCP server export commands.")
 mcp_server_clients_app = typer.Typer(help="Valhalla local MCP principal policies.")
@@ -76,6 +53,7 @@ app.add_typer(tools_app, name="tools")
 app.add_typer(approvals_app, name="approvals")
 app.add_typer(inspect_app, name="inspect")
 app.add_typer(git_app, name="git")
+app.add_typer(perf_app, name="perf")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(mcp_server_app, name="mcp-server")
 mcp_server_app.add_typer(mcp_server_clients_app, name="clients")
@@ -89,7 +67,16 @@ INTERACTIVE_GROUNDED_MAX_TOKENS = 384
 PLAIN_LOCAL_MAX_TOKENS = 1000
 
 
-async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProvider]:
+async def _service(
+    settings: Settings,
+    *,
+    include_knowledge: bool = True,
+    include_tools: bool = True,
+) -> tuple[OrchestrationService, object]:
+    from valhalla_ai.knowledge.service import KnowledgeService
+    from valhalla_ai.providers.litellm import LiteLLMProvider
+    from valhalla_ai.providers.ollama import OllamaProvider
+
     provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
     cloud_provider = None
     if settings.profile == "hybrid" and settings.cloud.enabled:
@@ -99,22 +86,36 @@ async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProv
             settings.cloud.gateway_timeout_seconds,
         )
     telemetry = TelemetryRepository(settings.storage.database_path, settings.storage.log_content)
-    knowledge_service = KnowledgeService(
-        settings,
-        KnowledgeRepository(settings.storage.database_path),
-        provider,
+    knowledge_service = (
+        KnowledgeService(
+            settings,
+            KnowledgeRepository(settings.storage.database_path),
+            provider,
+        )
+        if include_knowledge or include_tools
+        else None
     )
-    registry = build_tool_registry(settings, _workspace_repo(settings), knowledge_service, provider)
-    await import_mcp_tools(settings, registry)
-    tool_executor = ToolExecutor(
-        registry,
-        ToolPolicy(),
-        ToolExecutionRepository(settings.storage.database_path),
-        ToolApprovalRepository(settings.storage.database_path),
-        timeout_seconds=settings.tools.timeout_seconds,
-        result_max_chars=settings.tools.result_max_chars,
-        approval_ttl_seconds=settings.tools.approval_ttl_seconds,
-    )
+    tool_executor = None
+    if include_tools:
+        from valhalla_ai.mcp_gateway.tools import import_mcp_tools
+        from valhalla_ai.tools.builtins import build_tool_registry
+
+        registry = build_tool_registry(
+            settings,
+            _workspace_repo(settings),
+            knowledge_service,
+            provider,
+        )
+        await import_mcp_tools(settings, registry)
+        tool_executor = ToolExecutor(
+            registry,
+            ToolPolicy(),
+            ToolExecutionRepository(settings.storage.database_path),
+            ToolApprovalRepository(settings.storage.database_path),
+            timeout_seconds=settings.tools.timeout_seconds,
+            result_max_chars=settings.tools.result_max_chars,
+            approval_ttl_seconds=settings.tools.approval_ttl_seconds,
+        )
     return (
         OrchestrationService(
             settings,
@@ -129,19 +130,28 @@ async def _service(settings: Settings) -> tuple[OrchestrationService, OllamaProv
     )
 
 
-async def _knowledge_service(settings: Settings) -> tuple[KnowledgeService, OllamaProvider]:
+async def _knowledge_service(settings: Settings):
+    from valhalla_ai.knowledge.service import KnowledgeService
+    from valhalla_ai.providers.ollama import OllamaProvider
+
     provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
     repository = KnowledgeRepository(settings.storage.database_path)
     return KnowledgeService(settings, repository, provider), provider
 
 
-def _new_knowledge_service(settings: Settings) -> tuple[KnowledgeService, OllamaProvider]:
+def _new_knowledge_service(settings: Settings):
+    from valhalla_ai.knowledge.service import KnowledgeService
+    from valhalla_ai.providers.ollama import OllamaProvider
+
     provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
     repository = KnowledgeRepository(settings.storage.database_path)
     return KnowledgeService(settings, repository, provider), provider
 
 
-async def _tool_executor(settings: Settings) -> tuple[ToolExecutor, OllamaProvider]:
+async def _tool_executor(settings: Settings):
+    from valhalla_ai.mcp_gateway.tools import import_mcp_tools
+    from valhalla_ai.tools.builtins import build_tool_registry
+
     service, provider = await _knowledge_service(settings)
     registry = build_tool_registry(settings, _workspace_repo(settings), service, provider)
     await import_mcp_tools(settings, registry)
@@ -308,13 +318,18 @@ def _mcp_server(settings: Settings, name: str):
     raise typer.Exit(1)
 
 
-def _mcp_config_service(settings: Settings | None = None) -> McpConfigurationService:
+def _mcp_config_service(settings: Settings | None = None):
+    from valhalla_ai.mcp_gateway.configuration import McpConfigurationService
+
     return McpConfigurationService(settings or load_settings())
 
 
 def _mcp_server_export_service(
     settings: Settings,
-) -> tuple[McpServerExportService, OllamaProvider]:
+):
+    from valhalla_ai.mcp_server.exports import McpServerExportService
+    from valhalla_ai.mcp_server.server import build_native_registry
+
     registry, provider = build_native_registry(settings)
     return (
         McpServerExportService(
@@ -327,7 +342,10 @@ def _mcp_server_export_service(
 
 def _mcp_client_authorization_service(
     settings: Settings,
-) -> tuple[McpClientAuthorizationService, OllamaProvider]:
+):
+    from valhalla_ai.mcp_server.authorization import McpClientAuthorizationService
+    from valhalla_ai.mcp_server.server import build_native_registry
+
     registry, provider = build_native_registry(settings)
     return (
         McpClientAuthorizationService(
@@ -341,16 +359,45 @@ def _mcp_client_authorization_service(
     )
 
 
-def _mcp_error(exc: McpConfigurationError) -> int:
+def _mcp_error(exc) -> int:
     typer.echo(f"{exc.code}: {exc.message}", err=True)
     return 2
 
 
+def _mcp_configuration_error_type():
+    from valhalla_ai.mcp_gateway.configuration import McpConfigurationError
+
+    return McpConfigurationError
+
+
+def _mcp_export_error_type():
+    from valhalla_ai.mcp_server.exports import McpServerExportError
+
+    return McpServerExportError
+
+
+def _mcp_client_authorization_error_type():
+    from valhalla_ai.mcp_server.authorization import McpClientAuthorizationError
+
+    return McpClientAuthorizationError
+
+
+def _mcp_http_config_error_type():
+    from valhalla_ai.mcp_server.server import McpServerHttpConfigError
+
+    return McpServerHttpConfigError
+
+
 async def _capability_report(
     settings: Settings,
-    provider: OllamaProvider,
+    provider,
     workspace: Workspace | None,
-) -> CapabilityReport:
+):
+    from valhalla_ai.capabilities import CapabilityService
+    from valhalla_ai.knowledge.service import KnowledgeService
+    from valhalla_ai.mcp_gateway.tools import import_mcp_tools
+    from valhalla_ai.tools.builtins import build_tool_registry
+
     knowledge_service = KnowledgeService(
         settings,
         KnowledgeRepository(settings.storage.database_path),
@@ -363,7 +410,7 @@ async def _capability_report(
     return await service.report(workspace)
 
 
-def _print_capabilities(report: CapabilityReport) -> None:
+def _print_capabilities(report) -> None:
     typer.echo(report.service)
     typer.echo("")
     for item in report.capabilities:
@@ -393,6 +440,9 @@ def _inspect_workspace_data(settings: Settings, workspace: Workspace | None) -> 
     workspace_status = _workspace_repo(settings).status(workspace.workspace_id)
     service, provider = _new_knowledge_service(settings)
     try:
+        from valhalla_ai.mcp_gateway.tools import import_mcp_tools
+        from valhalla_ai.tools.builtins import build_tool_registry
+
         registry = build_tool_registry(settings, _workspace_repo(settings), service, provider)
         asyncio.run(import_mcp_tools(settings, registry))
         tools = [spec.name for spec in registry.list()]
@@ -528,10 +578,22 @@ def status(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
 
     async def run() -> int:
         settings = load_settings()
-        service, provider = await _service(settings)
+        from valhalla_ai.providers.ollama import OllamaProvider
+
+        provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
         try:
             health = await provider.health()
-            models = await service.models()
+            available = {model.name for model in health.models} if health.reachable else set()
+            models = [
+                {
+                    "alias": alias,
+                    "provider": "ollama",
+                    "model": model,
+                    "available": model in available,
+                    "enabled": True,
+                }
+                for alias, model in settings.local_model_aliases.items()
+            ]
             workspace = _resolve_workspace(settings)
             workspace_status = (
                 _workspace_repo(settings).status(workspace.workspace_id) if workspace else None
@@ -542,7 +604,7 @@ def status(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
                         "service": "valhalla-ai",
                         "profile": settings.profile,
                         "ollama": {"reachable": health.reachable},
-                        "models": [model.model_dump() for model in models.models],
+                        "models": models,
                         "workspace": workspace_status,
                     }
                 )
@@ -551,10 +613,10 @@ def status(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
             typer.echo(f"profile: {settings.profile}")
             typer.echo(f"ollama: {'reachable' if health.reachable else 'unreachable'}")
             typer.echo(f"database: {settings.storage.database_path}")
-            for model in models.models:
+            for model in models:
                 typer.echo(
-                    f"{model.alias}: {model.model} "
-                    f"({'available' if model.available else 'missing'})"
+                    f"{model['alias']}: {model['model']} "
+                    f"({'available' if model['available'] else 'missing'})"
                 )
             if workspace_status:
                 ws = workspace_status["workspace"]
@@ -585,6 +647,8 @@ def capabilities(as_json: Annotated[bool, typer.Option("--json")] = False) -> No
 
     async def run() -> int:
         settings = load_settings()
+        from valhalla_ai.providers.ollama import OllamaProvider
+
         provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
         try:
             report = await _capability_report(settings, provider, _resolve_workspace(settings))
@@ -787,6 +851,7 @@ def mcp_server_exports(as_json: Annotated[bool, typer.Option("--json")] = False)
 def mcp_server_export(tool_name: Annotated[str, typer.Argument(help="Native tool name.")]) -> None:
     """Export one READ_ONLY native tool over Valhalla's inbound MCP server."""
     settings = load_settings()
+    McpServerExportError = _mcp_export_error_type()
     service, provider = _mcp_server_export_service(settings)
     try:
         state = service.export_tool(tool_name)
@@ -804,6 +869,7 @@ def mcp_server_unexport(
 ) -> None:
     """Disable inbound MCP export for one tool."""
     settings = load_settings()
+    McpServerExportError = _mcp_export_error_type()
     service, provider = _mcp_server_export_service(settings)
     try:
         state = service.unexport_tool(tool_name)
@@ -833,6 +899,10 @@ def mcp_server_doctor(
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Check inbound MCP server readiness without launching a server or model."""
+    from valhalla_ai.mcp_server.authorization import McpClientAuthorizationService
+    from valhalla_ai.mcp_server.server import validate_http_bind
+
+    McpServerHttpConfigError = _mcp_http_config_error_type()
     settings = load_settings()
     checks: dict[str, object] = {}
     ok = True
@@ -968,6 +1038,8 @@ def mcp_server_serve(
     ],
 ) -> None:
     """Serve exported Valhalla native tools over MCP stdio."""
+    from valhalla_ai.mcp_server.server import run_stdio
+
     settings = load_settings()
     try:
         run_stdio(settings, workspace)
@@ -993,6 +1065,9 @@ def mcp_server_serve_http(
     ] = False,
 ) -> None:
     """Serve exported Valhalla native tools over MCP Streamable HTTP."""
+    from valhalla_ai.mcp_server.server import run_streamable_http
+
+    McpServerHttpConfigError = _mcp_http_config_error_type()
     settings = load_settings()
     try:
         run_streamable_http(
@@ -1041,6 +1116,7 @@ def mcp_server_clients_add(
     ] = None,
 ) -> None:
     """Add a local MCP principal policy. This is not OAuth client registration."""
+    McpClientAuthorizationError = _mcp_client_authorization_error_type()
     settings = load_settings()
     service, provider = _mcp_client_authorization_service(settings)
     try:
@@ -1121,6 +1197,7 @@ def mcp_server_clients_effective(
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     settings = load_settings()
+    McpClientAuthorizationError = _mcp_client_authorization_error_type()
     service, provider = _mcp_client_authorization_service(settings)
     try:
         grants = [grant for grant in service.list_grants(alias) if grant.state == "ACTIVE"]
@@ -1143,6 +1220,7 @@ def mcp_server_grants_list(
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     settings = load_settings()
+    McpClientAuthorizationError = _mcp_client_authorization_error_type()
     service, provider = _mcp_client_authorization_service(settings)
     try:
         grants = service.list_grants(alias)
@@ -1174,6 +1252,7 @@ def mcp_server_grants_grant(
     tool_name: Annotated[str, typer.Argument(help="Globally exported tool name.")],
 ) -> None:
     settings = load_settings()
+    McpClientAuthorizationError = _mcp_client_authorization_error_type()
     service, provider = _mcp_client_authorization_service(settings)
     try:
         grant = service.grant_tool(alias, tool_name)
@@ -1192,6 +1271,7 @@ def mcp_server_grants_revoke(
     tool_name: Annotated[str, typer.Argument(help="Tool name.")],
 ) -> None:
     settings = load_settings()
+    McpClientAuthorizationError = _mcp_client_authorization_error_type()
     service, provider = _mcp_client_authorization_service(settings)
     try:
         grant = service.revoke_tool(alias, tool_name)
@@ -1238,6 +1318,7 @@ def mcp_add(
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Add a disabled persistent local stdio MCP server."""
+    McpConfigurationError = _mcp_configuration_error_type()
     service = _mcp_config_service()
     try:
         server = service.add_server(name, command, args or [], cwd)
@@ -1264,6 +1345,7 @@ def mcp_remove(
     ):
         raise typer.Exit(1)
     service = _mcp_config_service()
+    McpConfigurationError = _mcp_configuration_error_type()
     try:
         service.remove_server(name)
     except McpConfigurationError as exc:
@@ -1275,6 +1357,7 @@ def mcp_remove(
 def mcp_enable(name: Annotated[str, typer.Argument(help="MCP server name.")]) -> None:
     """Enable a configured MCP server without launching it."""
     service = _mcp_config_service()
+    McpConfigurationError = _mcp_configuration_error_type()
     try:
         service.set_enabled(name, True)
     except McpConfigurationError as exc:
@@ -1286,6 +1369,7 @@ def mcp_enable(name: Annotated[str, typer.Argument(help="MCP server name.")]) ->
 def mcp_disable(name: Annotated[str, typer.Argument(help="MCP server name.")]) -> None:
     """Disable a configured MCP server while retaining policies and discovery."""
     service = _mcp_config_service()
+    McpConfigurationError = _mcp_configuration_error_type()
     try:
         service.set_enabled(name, False)
     except McpConfigurationError as exc:
@@ -1300,6 +1384,7 @@ def mcp_inspect(
 ) -> None:
     """Inspect configured MCP server policy without exposing secrets."""
     service = _mcp_config_service()
+    McpConfigurationError = _mcp_configuration_error_type()
     try:
         data = service.inspect_server(server_name)
     except McpConfigurationError as exc:
@@ -1333,6 +1418,7 @@ def mcp_refresh(
 
     async def run() -> int:
         service = _mcp_config_service()
+        McpConfigurationError = _mcp_configuration_error_type()
         try:
             states = await service.refresh(server_name)
         except McpConfigurationError as exc:
@@ -1360,6 +1446,9 @@ def mcp_tools(
     """Show latest MCP tool discovery and trust state without executing tools."""
 
     async def run() -> int:
+        from valhalla_ai.mcp_gateway.client import LocalStdioMcpClient
+
+        McpConfigurationError = _mcp_configuration_error_type()
         settings = load_settings()
         service = _mcp_config_service(settings)
         if service.override_active:
@@ -1405,6 +1494,7 @@ def mcp_allow_tool(
 ) -> None:
     """Allow one discovered MCP tool and pin its current schema hash."""
     service = _mcp_config_service()
+    McpConfigurationError = _mcp_configuration_error_type()
     try:
         state = service.allow_tool(server_name, remote_name, risk)
     except McpConfigurationError as exc:
@@ -1427,6 +1517,7 @@ def mcp_deny_tool(
 ) -> None:
     """Deny one MCP tool while retaining discovery metadata."""
     service = _mcp_config_service()
+    McpConfigurationError = _mcp_configuration_error_type()
     try:
         service.deny_tool(server_name, remote_name)
     except McpConfigurationError as exc:
@@ -1442,6 +1533,9 @@ def mcp_doctor(
     """Check local stdio MCP configuration and discovery without calling tools."""
 
     async def run() -> int:
+        from valhalla_ai.mcp_gateway.client import LocalStdioMcpClient
+
+        McpConfigurationError = _mcp_configuration_error_type()
         settings = load_settings()
         service = _mcp_config_service(settings)
         try:
@@ -1500,6 +1594,7 @@ def mcp_env_ref_set(
 ) -> None:
     """Persist an MCP env reference by variable name only."""
     service = _mcp_config_service()
+    McpConfigurationError = _mcp_configuration_error_type()
     try:
         service.set_env_ref(server_name, child_name, host_source_name)
     except McpConfigurationError as exc:
@@ -1515,6 +1610,7 @@ def mcp_env_ref_list(
 ) -> None:
     """List MCP env references without printing secret values."""
     service = _mcp_config_service()
+    McpConfigurationError = _mcp_configuration_error_type()
     try:
         refs = service.env_refs(server_name)
     except McpConfigurationError as exc:
@@ -1534,6 +1630,7 @@ def mcp_env_ref_remove(
 ) -> None:
     """Remove an MCP env reference."""
     service = _mcp_config_service()
+    McpConfigurationError = _mcp_configuration_error_type()
     try:
         service.remove_env_ref(server_name, child_name)
     except McpConfigurationError as exc:
@@ -1729,7 +1826,7 @@ def ask(
 
     async def run() -> int:
         settings = load_settings()
-        service, provider = await _service(settings)
+        provider = None
         try:
             if no_knowledge and knowledge:
                 typer.echo("--no-knowledge cannot be combined with --knowledge", err=True)
@@ -1770,6 +1867,16 @@ def ask(
                     "workspace_id": workspace.workspace_id,
                     "caller_cwd": _invocation_cwd().as_posix(),
                 }
+            try:
+                service, provider = await _service(
+                    settings,
+                    include_knowledge=knowledge_request is not None,
+                    include_tools=effective_tools,
+                )
+            except TypeError as exc:
+                if "include_knowledge" not in str(exc):
+                    raise
+                service, provider = await _service(settings)
             response = await service.chat(
                 ChatRequest(
                     messages=[ChatMessage(role="user", content=prompt)],
@@ -1815,7 +1922,8 @@ def ask(
             )
             return 1
         finally:
-            await provider.close()
+            if provider is not None:
+                await provider.close()
         if as_json:
             _print_json(response.model_dump())
         else:
@@ -1932,6 +2040,66 @@ def benchmark(
             await provider.close()
 
     raise typer.Exit(asyncio.run(run()))
+
+
+@perf_app.command("status")
+def perf_status(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """Show local performance policy without running model inference."""
+    settings = load_settings()
+    data = {
+        "models": {
+            "aliases": settings.local_model_aliases,
+            "embedding": settings.models.embedding,
+        },
+        "ollama": {
+            "base_url": str(settings.ollama.base_url),
+            "timeout_seconds": settings.ollama.timeout_seconds,
+            "keep_alive": {
+                "local-fast": settings.ollama.local_fast_keep_alive,
+                "local-general": settings.ollama.local_general_keep_alive,
+                "embedding": settings.ollama.embedding_keep_alive,
+            },
+            "num_ctx": {
+                "local-fast-grounded": settings.ollama.local_fast_grounded_num_ctx,
+            },
+            "think": {
+                "default": False,
+                "sent_explicitly": True,
+            },
+        },
+        "knowledge": {
+            "chat_top_k": settings.knowledge.chat_top_k,
+            "chat_context_max_chars": settings.knowledge.chat_context_max_chars,
+            "chat_max_chunks_per_source": settings.knowledge.chat_max_chunks_per_source,
+        },
+        "tools": {
+            "max_calls_per_request": settings.tools.max_calls_per_request,
+            "result_max_chars": settings.tools.result_max_chars,
+            "timeout_seconds": settings.tools.timeout_seconds,
+        },
+        "telemetry": {
+            "request_stage_timing": True,
+            "ollama_native_timing": True,
+            "stores_prompt_or_response": False,
+        },
+        "cloud": {
+            "default_used": False,
+            "default_attempted": False,
+        },
+    }
+    if as_json:
+        _print_json(data)
+        return
+    typer.echo("Performance")
+    typer.echo(f"  local-fast       {data['models']['aliases']['local-fast']}")
+    typer.echo(f"  local-general    {data['models']['aliases']['local-general']}")
+    typer.echo(f"  embedding        {data['models']['embedding']}")
+    typer.echo(f"  keep_alive fast  {settings.ollama.local_fast_keep_alive}")
+    typer.echo(f"  keep_alive gen   {settings.ollama.local_general_keep_alive}")
+    typer.echo(f"  keep_alive emb   {settings.ollama.embedding_keep_alive}")
+    typer.echo(f"  grounded num_ctx {settings.ollama.local_fast_grounded_num_ctx}")
+    typer.echo("  think default    false explicit")
+    typer.echo("  telemetry        stage timings + Ollama native timings")
 
 
 @app.command()
@@ -2413,6 +2581,8 @@ def knowledge_eval(
         settings = load_settings()
         service, provider = await _knowledge_service(settings)
         try:
+            from valhalla_ai.evaluation.retrieval import evaluate_retrieval
+
             selected_modes = None if mode == "all" else [mode]
             report = await evaluate_retrieval(
                 service,
@@ -2535,6 +2705,8 @@ def doctor(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
             }
         )
 
+        from valhalla_ai.providers.ollama import OllamaProvider
+
         provider = OllamaProvider(str(settings.ollama.base_url), settings.ollama.timeout_seconds)
         try:
             health = await provider.health()
@@ -2608,11 +2780,16 @@ def doctor(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
                         "fix": "val ai init",
                     }
                 )
+            from valhalla_ai.knowledge.service import KnowledgeService
+
             service = KnowledgeService(
                 settings,
                 KnowledgeRepository(settings.storage.database_path),
                 provider,
             )
+            from valhalla_ai.mcp_gateway.tools import import_mcp_tools
+            from valhalla_ai.tools.builtins import build_tool_registry
+
             registry = build_tool_registry(settings, _workspace_repo(settings), service, provider)
             await import_mcp_tools(settings, registry)
             checks.append(
@@ -2677,6 +2854,8 @@ def doctor(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
                 }
             )
         else:
+            from valhalla_ai.providers.litellm import LiteLLMProvider
+
             cloud = LiteLLMProvider(
                 str(settings.cloud.gateway_url),
                 settings.cloud.gateway_key or "",

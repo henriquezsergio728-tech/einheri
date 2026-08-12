@@ -112,6 +112,8 @@ class OllamaProvider:
             payload["format"] = request.format
         if request.tools:
             payload["tools"] = request.tools
+        if request.keep_alive is not None:
+            payload["keep_alive"] = request.keep_alive
 
         try:
             response = await self._client.post("/api/chat", json=payload)
@@ -140,6 +142,8 @@ class OllamaProvider:
             "model": request.model,
             "input": request.texts,
         }
+        if request.keep_alive is not None:
+            payload["keep_alive"] = request.keep_alive
         try:
             response = await self._client.post("/api/embed", json=payload)
             response.raise_for_status()
@@ -264,6 +268,12 @@ def normalize_chat_response(
         generation_ms=_duration_ms(body.get("eval_duration")),
         load_ms=_duration_ms(body.get("load_duration")),
         provider_reported_total_ms=_duration_ms(body.get("total_duration")),
+        prompt_eval_count=prompt_tokens,
+        eval_count=completion_tokens,
+        prompt_eval_duration_ms=_duration_ms(body.get("prompt_eval_duration")),
+        eval_duration_ms=_duration_ms(body.get("eval_duration")),
+        load_duration_ms=_duration_ms(body.get("load_duration")),
+        total_duration_ms=_duration_ms(body.get("total_duration")),
         tool_calls=_tool_calls(tool_calls),
         raw=body,
     )

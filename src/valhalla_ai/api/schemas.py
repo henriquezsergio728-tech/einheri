@@ -154,12 +154,26 @@ class Usage(BaseModel):
 class Timing(BaseModel):
     total_ms: int
     provider_ms: int | None = None
+    request_total_ms: int | None = None
+    routing_ms: int | None = None
     retrieval_ms: int | None = None
     context_build_ms: int | None = None
+    knowledge_retrieval_ms: int | None = None
+    knowledge_pack_ms: int | None = None
+    tool_catalog_build_ms: int | None = None
+    tool_selection_model_ms: int | None = None
+    tool_execution_ms: int | None = None
+    continuation_model_ms: int | None = None
     prompt_eval_ms: int | None = None
     generation_ms: int | None = None
     load_ms: int | None = None
     provider_reported_total_ms: int | None = None
+    ollama_prompt_eval_count: int | None = None
+    ollama_eval_count: int | None = None
+    ollama_prompt_eval_duration_ms: int | None = None
+    ollama_eval_duration_ms: int | None = None
+    ollama_load_duration_ms: int | None = None
+    ollama_total_duration_ms: int | None = None
 
 
 class RoutingInfo(BaseModel):
