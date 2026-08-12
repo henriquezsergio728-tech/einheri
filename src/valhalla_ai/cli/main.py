@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import platform
@@ -9,6 +10,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlparse
 
 import typer
 
@@ -24,6 +26,10 @@ from valhalla_ai.mcp_gateway.configuration import (
     McpConfigurationService,
 )
 from valhalla_ai.mcp_gateway.tools import import_mcp_tools
+from valhalla_ai.mcp_server.authorization import (
+    McpClientAuthorizationError,
+    McpClientAuthorizationService,
+)
 from valhalla_ai.mcp_server.exports import McpServerExportError, McpServerExportService
 from valhalla_ai.mcp_server.server import (
     McpServerHttpConfigError,
@@ -39,7 +45,11 @@ from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.security.workspace_paths import WorkspacePathPolicy
 from valhalla_ai.storage.database import check_writable
 from valhalla_ai.storage.knowledge import KnowledgeRepository
-from valhalla_ai.storage.mcp_server import McpServerExportRepository
+from valhalla_ai.storage.mcp_server import (
+    McpServerExportRepository,
+    McpServerGrantRepository,
+    McpServerPrincipalRepository,
+)
 from valhalla_ai.storage.repository import BudgetRepository, TelemetryRepository
 from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
 from valhalla_ai.storage.workspace import Workspace, WorkspaceRepository
@@ -57,6 +67,8 @@ inspect_app = typer.Typer(help="Deterministic read-only inspection commands.")
 git_app = typer.Typer(help="Read-only Git inspection commands.")
 mcp_app = typer.Typer(help="Local stdio MCP server commands.")
 mcp_server_app = typer.Typer(help="Valhalla inbound MCP server export commands.")
+mcp_server_clients_app = typer.Typer(help="Valhalla local MCP principal policies.")
+mcp_server_grants_app = typer.Typer(help="Valhalla local MCP capability grants.")
 mcp_env_ref_app = typer.Typer(help="MCP environment reference commands.")
 app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(workspace_app, name="workspace")
@@ -66,6 +78,8 @@ app.add_typer(inspect_app, name="inspect")
 app.add_typer(git_app, name="git")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(mcp_server_app, name="mcp-server")
+mcp_server_app.add_typer(mcp_server_clients_app, name="clients")
+mcp_server_app.add_typer(mcp_server_grants_app, name="grants")
 mcp_app.add_typer(mcp_env_ref_app, name="env-ref")
 
 INTERACTIVE_GROUNDED_TOP_K = 3
@@ -305,6 +319,22 @@ def _mcp_server_export_service(
     return (
         McpServerExportService(
             McpServerExportRepository(settings.storage.database_path),
+            registry,
+        ),
+        provider,
+    )
+
+
+def _mcp_client_authorization_service(
+    settings: Settings,
+) -> tuple[McpClientAuthorizationService, OllamaProvider]:
+    registry, provider = build_native_registry(settings)
+    return (
+        McpClientAuthorizationService(
+            McpServerPrincipalRepository(settings.storage.database_path),
+            McpServerGrantRepository(settings.storage.database_path),
+            McpServerExportRepository(settings.storage.database_path),
+            ToolExecutionRepository(settings.storage.database_path),
             registry,
         ),
         provider,
@@ -852,15 +882,54 @@ def mcp_server_doctor(
         }
         if invalid:
             ok = False
+        authz = McpClientAuthorizationService(
+            McpServerPrincipalRepository(settings.storage.database_path),
+            McpServerGrantRepository(settings.storage.database_path),
+            McpServerExportRepository(settings.storage.database_path),
+            ToolExecutionRepository(settings.storage.database_path),
+            service.registry,
+        )
+        principal_repo = McpServerPrincipalRepository(settings.storage.database_path)
+        principals = principal_repo.list()
+        grant_states = []
+        for principal in principals:
+            for grant in authz.list_grants(principal.alias):
+                grant_states.append(
+                    {
+                        "client": principal.alias,
+                        "tool": grant.tool_name,
+                        "state": grant.state,
+                    }
+                )
+        checks["client_authorization"] = {
+            "principals": len(principals),
+            "grants": len(grant_states),
+            "non_active": [item for item in grant_states if item["state"] != "ACTIVE"],
+        }
         if transport == "http":
             auth = settings.mcp_server_auth
+            jwks_endpoint = None
+            if auth.jwks_url:
+                parsed = urlparse(str(auth.jwks_url))
+                jwks_host = parsed.hostname or ""
+                port_text = f":{parsed.port}" if parsed.port else ""
+                jwks_endpoint = f"{parsed.scheme}://{jwks_host}{port_text}"
             checks["http"] = {
                 "stateless": True,
                 "json_response": True,
                 "auth_enabled": auth.enabled,
+                "verifier": auth.verifier_mode,
                 "resource_url": str(auth.resource_url) if auth.resource_url else None,
                 "issuer_url": str(auth.issuer_url) if auth.issuer_url else None,
                 "required_scopes": auth.required_scopes,
+                "jwks_endpoint": jwks_endpoint,
+                "jwks_algorithms": auth.jwks_algorithms if auth.verifier_mode == "jwks" else [],
+                "jwks_cache_ttl_seconds": (
+                    auth.jwks_cache_ttl_seconds if auth.verifier_mode == "jwks" else None
+                ),
+                "jwks_timeout_seconds": (
+                    auth.jwks_timeout_seconds if auth.verifier_mode == "jwks" else None
+                ),
                 "max_request_body_bytes": auth.max_request_body_bytes,
             }
             try:
@@ -942,6 +1011,202 @@ def mcp_server_serve_http(
     except Exception as exc:
         typer.echo(f"MCP_SERVER_HTTP_FAILED: {exc}", err=True)
         raise typer.Exit(1) from exc
+
+
+@mcp_server_clients_app.command("list")
+def mcp_server_clients_list(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """List Valhalla-local MCP principal policies."""
+    settings = load_settings()
+    repo = McpServerPrincipalRepository(settings.storage.database_path)
+    items = [item.__dict__ for item in repo.list()]
+    if as_json:
+        _print_json(items)
+        return
+    typer.echo("ALIAS\tSTATE\tMATCH\tISSUER\tCLIENT")
+    for item in items:
+        state = "enabled" if item["enabled"] else "disabled"
+        typer.echo(
+            f"{item['alias']}\t{state}\t{item['match_mode']}\t{item['issuer']}\t{item['client_id']}"
+        )
+
+
+@mcp_server_clients_app.command("add")
+def mcp_server_clients_add(
+    alias: Annotated[str, typer.Argument(help="Valhalla-local principal alias.")],
+    issuer: Annotated[str, typer.Option("--issuer", help="Verified token issuer.")],
+    client_id: Annotated[str, typer.Option("--client-id", help="Verified OAuth client id.")],
+    subject: Annotated[
+        str | None,
+        typer.Option("--subject", help="Verified subject to hash for SUBJECT mode."),
+    ] = None,
+) -> None:
+    """Add a local MCP principal policy. This is not OAuth client registration."""
+    settings = load_settings()
+    service, provider = _mcp_client_authorization_service(settings)
+    try:
+        principal = service.create_client(
+            alias=alias,
+            issuer=issuer,
+            client_id=client_id,
+            match_mode="SUBJECT" if subject else "CLIENT",
+            subject_hash=_subject_hash(subject) if subject else None,
+        )
+    except McpClientAuthorizationError as exc:
+        typer.echo(f"{exc.code}: {exc.message}", err=True)
+        raise typer.Exit(2) from exc
+    finally:
+        asyncio.run(provider.close())
+    typer.echo(f"added: {principal.alias}")
+    typer.echo(f"match: {principal.match_mode}")
+    if subject:
+        typer.echo("subject: stored as sha256 hash")
+
+
+@mcp_server_clients_app.command("show")
+def mcp_server_clients_show(
+    alias: Annotated[str, typer.Argument(help="Valhalla-local principal alias.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    repo = McpServerPrincipalRepository(load_settings().storage.database_path)
+    item = repo.get_by_alias(alias)
+    if item is None:
+        typer.echo("MCP_CLIENT_NOT_FOUND", err=True)
+        raise typer.Exit(2)
+    data = item.__dict__
+    if as_json:
+        _print_json(data)
+        return
+    state = "enabled" if item.enabled else "disabled"
+    typer.echo(f"alias: {item.alias}")
+    typer.echo(f"state: {state}")
+    typer.echo(f"match: {item.match_mode}")
+    typer.echo(f"issuer: {item.issuer}")
+    typer.echo(f"client_id: {item.client_id}")
+    if item.subject_hash:
+        typer.echo(f"subject_hash: {item.subject_hash}")
+
+
+@mcp_server_clients_app.command("enable")
+def mcp_server_clients_enable(alias: Annotated[str, typer.Argument(help="Client alias.")]) -> None:
+    repo = McpServerPrincipalRepository(load_settings().storage.database_path)
+    try:
+        item = repo.set_enabled(alias, True)
+    except KeyError as exc:
+        typer.echo("MCP_CLIENT_NOT_FOUND", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(f"enabled: {item.alias}")
+
+
+@mcp_server_clients_app.command("disable")
+def mcp_server_clients_disable(alias: Annotated[str, typer.Argument(help="Client alias.")]) -> None:
+    repo = McpServerPrincipalRepository(load_settings().storage.database_path)
+    try:
+        item = repo.set_enabled(alias, False)
+    except KeyError as exc:
+        typer.echo("MCP_CLIENT_NOT_FOUND", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(f"disabled: {item.alias}")
+
+
+@mcp_server_clients_app.command("remove")
+def mcp_server_clients_remove(alias: Annotated[str, typer.Argument(help="Client alias.")]) -> None:
+    McpServerPrincipalRepository(load_settings().storage.database_path).delete(alias)
+    typer.echo(f"removed local Valhalla MCP policy for: {alias}")
+    typer.echo("OAuth tokens, authorization-server clients, and audit history were not modified.")
+
+
+@mcp_server_clients_app.command("effective")
+def mcp_server_clients_effective(
+    alias: Annotated[str, typer.Argument(help="Client alias.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    settings = load_settings()
+    service, provider = _mcp_client_authorization_service(settings)
+    try:
+        grants = [grant for grant in service.list_grants(alias) if grant.state == "ACTIVE"]
+    except McpClientAuthorizationError as exc:
+        typer.echo(f"{exc.code}: {exc.message}", err=True)
+        raise typer.Exit(2) from exc
+    finally:
+        asyncio.run(provider.close())
+    data = [{"tool": grant.tool_name, "state": grant.state} for grant in grants]
+    if as_json:
+        _print_json(data)
+        return
+    for item in data:
+        typer.echo(f"{item['tool']}\t{item['state']}")
+
+
+@mcp_server_grants_app.command("list")
+def mcp_server_grants_list(
+    alias: Annotated[str, typer.Argument(help="Client alias.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    settings = load_settings()
+    service, provider = _mcp_client_authorization_service(settings)
+    try:
+        grants = service.list_grants(alias)
+    except McpClientAuthorizationError as exc:
+        typer.echo(f"{exc.code}: {exc.message}", err=True)
+        raise typer.Exit(2) from exc
+    finally:
+        asyncio.run(provider.close())
+    data = [
+        {
+            "tool": grant.tool_name,
+            "state": grant.state,
+            "schema": grant.schema_hash,
+            "approved_schema_hash": grant.grant.approved_schema_hash if grant.grant else None,
+        }
+        for grant in grants
+    ]
+    if as_json:
+        _print_json(data)
+        return
+    typer.echo("TOOL\tSTATE\tSCHEMA")
+    for item in data:
+        typer.echo(f"{item['tool']}\t{item['state']}\t{item['schema'] or '-'}")
+
+
+@mcp_server_grants_app.command("grant")
+def mcp_server_grants_grant(
+    alias: Annotated[str, typer.Argument(help="Client alias.")],
+    tool_name: Annotated[str, typer.Argument(help="Globally exported tool name.")],
+) -> None:
+    settings = load_settings()
+    service, provider = _mcp_client_authorization_service(settings)
+    try:
+        grant = service.grant_tool(alias, tool_name)
+    except McpClientAuthorizationError as exc:
+        typer.echo(f"{exc.code}: {exc.message}", err=True)
+        raise typer.Exit(2) from exc
+    finally:
+        asyncio.run(provider.close())
+    typer.echo(f"granted: {alias} -> {tool_name}")
+    typer.echo(f"schema: {grant.schema_hash}")
+
+
+@mcp_server_grants_app.command("revoke")
+def mcp_server_grants_revoke(
+    alias: Annotated[str, typer.Argument(help="Client alias.")],
+    tool_name: Annotated[str, typer.Argument(help="Tool name.")],
+) -> None:
+    settings = load_settings()
+    service, provider = _mcp_client_authorization_service(settings)
+    try:
+        grant = service.revoke_tool(alias, tool_name)
+    except (McpClientAuthorizationError, KeyError) as exc:
+        code = exc.code if isinstance(exc, McpClientAuthorizationError) else "MCP_GRANT_NOT_FOUND"
+        typer.echo(code, err=True)
+        raise typer.Exit(2) from exc
+    finally:
+        asyncio.run(provider.close())
+    typer.echo(f"revoked: {alias} -> {tool_name}")
+    typer.echo(f"state: {grant.state}")
+
+
+def _subject_hash(subject: str) -> str:
+    return hashlib.sha256(subject.encode("utf-8")).hexdigest()
 
 
 @mcp_app.command("list")

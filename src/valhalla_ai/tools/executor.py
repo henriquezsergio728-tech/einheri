@@ -523,6 +523,8 @@ def _context_metadata(context: ToolExecutionContext) -> dict[str, Any]:
     }
     if context.client_identity:
         metadata["client_identity"] = context.client_identity
+    if context.authorization:
+        metadata["authorization"] = context.authorization
     return metadata
 
 

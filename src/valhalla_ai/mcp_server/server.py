@@ -5,6 +5,7 @@ import sys
 from dataclasses import dataclass
 
 import anyio
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -12,11 +13,20 @@ from mcp.server.transport_security import TransportSecuritySettings
 from valhalla_ai.config import Settings
 from valhalla_ai.knowledge.service import KnowledgeService
 from valhalla_ai.mcp_server.adapter import build_mcp_tool
-from valhalla_ai.mcp_server.auth import McpServerAuthConfigError, build_token_verifier
+from valhalla_ai.mcp_server.auth import (
+    McpServerAuthConfigError,
+    build_token_verifier,
+    current_client_identity,
+)
+from valhalla_ai.mcp_server.authorization import McpClientAuthorizationService
 from valhalla_ai.mcp_server.exports import McpServerExportService
 from valhalla_ai.providers.ollama import OllamaProvider
 from valhalla_ai.storage.knowledge import KnowledgeRepository
-from valhalla_ai.storage.mcp_server import McpServerExportRepository
+from valhalla_ai.storage.mcp_server import (
+    McpServerExportRepository,
+    McpServerGrantRepository,
+    McpServerPrincipalRepository,
+)
 from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
 from valhalla_ai.storage.workspace import Workspace, WorkspaceRepository
 from valhalla_ai.tools.builtins import build_tool_registry
@@ -80,6 +90,17 @@ def build_runtime(
         McpServerExportRepository(settings.storage.database_path),
         registry,
     )
+    authorization_service = (
+        McpClientAuthorizationService(
+            McpServerPrincipalRepository(settings.storage.database_path),
+            McpServerGrantRepository(settings.storage.database_path),
+            McpServerExportRepository(settings.storage.database_path),
+            ToolExecutionRepository(settings.storage.database_path),
+            registry,
+        )
+        if transport == "streamable_http"
+        else None
+    )
     token_verifier = build_token_verifier(settings) if auth_settings else None
     server = MCPServer(
         "valhalla-ai-mcp-server",
@@ -96,9 +117,12 @@ def build_runtime(
             workspace,
             transport=transport,
             concurrency_limiter=concurrency_limiter,
+            authorization_service=authorization_service,
         )
         # The SDK owns stdio framing; Valhalla supplies a prebuilt tool to preserve its schema.
         server._tool_manager._tools[tool.name] = tool
+    if authorization_service is not None:
+        _install_http_list_filter(server, authorization_service)
     return McpServerRuntime(
         server=server,
         provider=provider,
@@ -106,6 +130,24 @@ def build_runtime(
         registry=registry,
         executor=executor,
     )
+
+
+def _install_http_list_filter(
+    server: MCPServer,
+    authorization_service: McpClientAuthorizationService,
+) -> None:
+    original_list_tools = server.list_tools
+
+    async def list_tools():
+        identity = current_client_identity(get_access_token())
+        allowed = {
+            definition.spec.name
+            for definition in authorization_service.effective_definitions(identity)
+        }
+        tools = await original_list_tools()
+        return [tool for tool in tools if tool.name in allowed]
+
+    server.list_tools = list_tools
 
 
 def run_stdio(settings: Settings, workspace_ref: str) -> None:
@@ -185,6 +227,8 @@ def validate_http_bind(settings: Settings, host: str, *, allow_remote: bool) -> 
         raise McpServerHttpConfigError("MCP_SERVER_REMOTE_BIND_REQUIRES_AUTH")
     if not allow_remote:
         raise McpServerHttpConfigError("MCP_SERVER_REMOTE_BIND_REQUIRES_ALLOW_REMOTE")
+    if settings.mcp_server_auth.verifier_mode != "jwks":
+        raise McpServerHttpConfigError("MCP_REMOTE_VERIFIER_NOT_PRODUCTION")
     build_token_verifier(settings)
 
 
@@ -249,5 +293,6 @@ def _startup_line(
     return (
         f"transport=streamable_http path=/mcp host={host} port={port} "
         f"stateless=true json_response=true auth={str(auth_enabled).lower()} "
+        f"verifier={settings.mcp_server_auth.verifier_mode} "
         f"allow_remote={str(allow_remote).lower()} scopes={scopes} {tls_note}"
     )

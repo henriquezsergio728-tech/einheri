@@ -6,6 +6,7 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, HttpUrl, ValidationError, field_validator, model_validator
 
@@ -325,14 +326,29 @@ class McpConfig(BaseModel):
 
 class McpServerAuthConfig(BaseModel):
     enabled: bool = False
+    verifier_mode: Literal["dev_hs256", "jwks"] = "dev_hs256"
     issuer_url: HttpUrl | None = None
     resource_url: HttpUrl | None = None
     required_scopes: list[str] = Field(default_factory=lambda: ["mcp:read"])
     jwt_hs256_secret_env: str | None = None
+    jwks_url: HttpUrl | None = None
+    jwks_algorithms: list[str] = Field(default_factory=lambda: ["RS256"])
+    jwks_cache_ttl_seconds: int = Field(default=300, ge=1, le=86400)
+    jwks_timeout_seconds: float = Field(default=5, gt=0, le=30)
     allowed_origins: list[str] = Field(default_factory=list)
     allowed_hosts: list[str] = Field(default_factory=list)
     max_request_body_bytes: int = Field(default=262144, ge=1024, le=4_194_304)
     max_concurrent_tool_calls: int = Field(default=8, ge=1, le=64)
+
+    @field_validator("jwks_algorithms")
+    @classmethod
+    def validate_jwks_algorithms(cls, values: list[str]) -> list[str]:
+        clean = [value.strip().upper() for value in values if value.strip()]
+        if not clean:
+            raise ValueError("MCP server JWKS verifier requires at least one algorithm")
+        if "NONE" in clean or any(value.startswith("HS") for value in clean):
+            raise ValueError("MCP server JWKS verifier does not allow none or HMAC algorithms")
+        return clean
 
     @model_validator(mode="after")
     def validate_auth_config(self) -> McpServerAuthConfig:
@@ -343,6 +359,12 @@ class McpServerAuthConfig(BaseModel):
                 raise ValueError("MCP server auth requires resource_url")
             if not self.required_scopes:
                 raise ValueError("MCP server auth requires at least one scope")
+            if self.verifier_mode == "dev_hs256" and not self.jwt_hs256_secret_env:
+                raise ValueError("MCP server dev_hs256 verifier requires jwt_hs256_secret_env")
+            if self.verifier_mode == "jwks":
+                if self.jwks_url is None:
+                    raise ValueError("MCP server JWKS verifier requires jwks_url")
+                _validate_jwks_url(str(self.jwks_url))
         return self
 
 
@@ -619,6 +641,8 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("mcp", {})["servers"] = json.loads(value)
     if value := env.get("VALHALLA_AI_MCP_SERVER_AUTH_ENABLED"):
         merged.setdefault("mcp_server_auth", {})["enabled"] = _parse_scalar(value)
+    if value := env.get("VALHALLA_AI_MCP_SERVER_VERIFIER_MODE"):
+        merged.setdefault("mcp_server_auth", {})["verifier_mode"] = value
     if value := env.get("VALHALLA_AI_MCP_SERVER_ISSUER_URL"):
         merged.setdefault("mcp_server_auth", {})["issuer_url"] = value
     if value := env.get("VALHALLA_AI_MCP_SERVER_RESOURCE_URL"):
@@ -629,6 +653,16 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         ]
     if value := env.get("VALHALLA_AI_MCP_SERVER_JWT_HS256_SECRET_ENV"):
         merged.setdefault("mcp_server_auth", {})["jwt_hs256_secret_env"] = value
+    if value := env.get("VALHALLA_AI_MCP_SERVER_JWKS_URL"):
+        merged.setdefault("mcp_server_auth", {})["jwks_url"] = value
+    if value := env.get("VALHALLA_AI_MCP_SERVER_JWKS_ALGORITHMS"):
+        merged.setdefault("mcp_server_auth", {})["jwks_algorithms"] = [
+            item.strip() for item in value.split(",") if item.strip()
+        ]
+    if value := env.get("VALHALLA_AI_MCP_SERVER_JWKS_CACHE_TTL_SECONDS"):
+        merged.setdefault("mcp_server_auth", {})["jwks_cache_ttl_seconds"] = int(value)
+    if value := env.get("VALHALLA_AI_MCP_SERVER_JWKS_TIMEOUT_SECONDS"):
+        merged.setdefault("mcp_server_auth", {})["jwks_timeout_seconds"] = float(value)
     if value := env.get("VALHALLA_AI_MCP_SERVER_ALLOWED_ORIGINS"):
         merged.setdefault("mcp_server_auth", {})["allowed_origins"] = [
             item.strip() for item in value.split(",") if item.strip()
@@ -642,6 +676,15 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
     if value := env.get("VALHALLA_AI_MCP_SERVER_MAX_CONCURRENT_TOOL_CALLS"):
         merged.setdefault("mcp_server_auth", {})["max_concurrent_tool_calls"] = int(value)
     return merged
+
+
+def _validate_jwks_url(value: str) -> None:
+    parsed = urlparse(value)
+    if parsed.scheme == "https":
+        return
+    if parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}:
+        return
+    raise ValueError("MCP server JWKS URL must be https, or local loopback http for tests")
 
 
 def load_settings(config_path: Path | None = None, env: dict[str, str] | None = None) -> Settings:

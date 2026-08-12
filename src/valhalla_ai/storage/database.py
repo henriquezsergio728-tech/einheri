@@ -291,6 +291,32 @@ CREATE TABLE IF NOT EXISTS mcp_server_exports (
   updated_at text NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS mcp_server_principals (
+  principal_id text PRIMARY KEY,
+  alias text NOT NULL UNIQUE,
+  issuer text NOT NULL,
+  client_id text NOT NULL,
+  match_mode text NOT NULL,
+  subject_hash text,
+  enabled integer NOT NULL DEFAULT 1,
+  created_at text NOT NULL,
+  updated_at text NOT NULL,
+  UNIQUE(issuer, client_id, match_mode, subject_hash)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_server_grants (
+  grant_id text PRIMARY KEY,
+  principal_id text NOT NULL,
+  tool_name text NOT NULL,
+  enabled integer NOT NULL DEFAULT 1,
+  approved_schema_hash text NOT NULL,
+  expires_at text,
+  created_at text NOT NULL,
+  updated_at text NOT NULL,
+  UNIQUE(principal_id, tool_name),
+  FOREIGN KEY(principal_id) REFERENCES mcp_server_principals(principal_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS mcp_env_refs (
   server_id text NOT NULL,
   child_name text NOT NULL,

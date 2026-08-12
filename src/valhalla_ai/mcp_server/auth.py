@@ -9,6 +9,9 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+import anyio
+import jwt
+from jwt import PyJWKClient, PyJWKClientError
 from mcp.server.auth.provider import AccessToken
 
 from valhalla_ai.config import Settings
@@ -92,12 +95,91 @@ class JwtHs256TokenVerifier:
         return payload
 
 
-def build_token_verifier(settings: Settings) -> JwtHs256TokenVerifier | None:
+class McpJwksTokenVerifier:
+    def __init__(
+        self,
+        *,
+        issuer: str,
+        resource: str,
+        jwks_url: str,
+        algorithms: list[str],
+        cache_ttl_seconds: int,
+        timeout_seconds: float,
+    ) -> None:
+        self.issuer = issuer.rstrip("/")
+        self.resource = resource.rstrip("/")
+        self.algorithms = [algorithm.upper() for algorithm in algorithms]
+        self.jwks_client = PyJWKClient(
+            jwks_url,
+            cache_jwk_set=True,
+            lifespan=cache_ttl_seconds,
+            timeout=timeout_seconds,
+        )
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        claims = await anyio.to_thread.run_sync(self._verify_claims, token)
+        if claims is None:
+            return None
+        scopes = _scopes(claims.get("scope", claims.get("scp", [])))
+        client_id = claims.get("client_id") or claims.get("azp")
+        if not isinstance(client_id, str) or not client_id.strip():
+            return None
+        return AccessToken(
+            token="[redacted]",
+            client_id=client_id,
+            scopes=scopes,
+            expires_at=int(claims["exp"]) if "exp" in claims else None,
+            resource=self.resource,
+            subject=str(claims["sub"]) if claims.get("sub") is not None else None,
+            claims={
+                "iss": claims.get("iss"),
+                "sub_hash": _hash_subject(claims.get("sub")),
+                "client_id": client_id,
+                "scope": scopes,
+            },
+        )
+
+    def _verify_claims(self, token: str) -> dict[str, Any] | None:
+        try:
+            header = jwt.get_unverified_header(token)
+            algorithm = str(header.get("alg", "")).upper()
+            if algorithm not in self.algorithms:
+                return None
+            signing_key = self.jwks_client.get_signing_key_from_jwt(token)
+            claims = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=self.algorithms,
+                audience=self.resource,
+                issuer=self.issuer,
+                options={"require": ["exp"]},
+            )
+        except (PyJWKClientError, jwt.InvalidTokenError, ValueError, TypeError):
+            return None
+        if not isinstance(claims, dict):
+            return None
+        return claims
+
+
+def build_token_verifier(settings: Settings) -> JwtHs256TokenVerifier | McpJwksTokenVerifier | None:
     auth = settings.mcp_server_auth
     if not auth.enabled:
         return None
     if auth.issuer_url is None or auth.resource_url is None:
         raise McpServerAuthConfigError("MCP_SERVER_AUTH_CONFIG_INVALID")
+    if auth.verifier_mode == "jwks":
+        if auth.jwks_url is None:
+            raise McpServerAuthConfigError("MCP_SERVER_JWKS_NOT_CONFIGURED")
+        return McpJwksTokenVerifier(
+            issuer=str(auth.issuer_url),
+            resource=str(auth.resource_url),
+            jwks_url=str(auth.jwks_url),
+            algorithms=auth.jwks_algorithms,
+            cache_ttl_seconds=auth.jwks_cache_ttl_seconds,
+            timeout_seconds=auth.jwks_timeout_seconds,
+        )
+    if auth.verifier_mode != "dev_hs256":
+        raise McpServerAuthConfigError("MCP_SERVER_TOKEN_VERIFIER_MODE_UNKNOWN")
     if not auth.jwt_hs256_secret_env:
         raise McpServerAuthConfigError("MCP_SERVER_TOKEN_VERIFIER_NOT_CONFIGURED")
     secret = os.environ.get(auth.jwt_hs256_secret_env)

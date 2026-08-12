@@ -12,6 +12,7 @@ from mcp_types import CallToolResult, TextContent
 from pydantic import BaseModel, create_model
 
 from valhalla_ai.mcp_server.auth import current_client_identity
+from valhalla_ai.mcp_server.authorization import McpClientAuthorizationService
 from valhalla_ai.storage.workspace import Workspace
 from valhalla_ai.tools.executor import ToolExecutor
 from valhalla_ai.tools.models import (
@@ -29,14 +30,29 @@ def build_mcp_tool(
     *,
     transport: str,
     concurrency_limiter: Any | None = None,
+    authorization_service: McpClientAuthorizationService | None = None,
 ) -> Tool:
     spec = definition.spec
 
     async def handler(**arguments: Any) -> dict[str, Any] | CallToolResult:
         if concurrency_limiter is None:
-            return await _execute_tool(definition, executor, workspace, transport, arguments)
+            return await _execute_tool(
+                definition,
+                executor,
+                workspace,
+                transport,
+                arguments,
+                authorization_service,
+            )
         async with concurrency_limiter:
-            return await _execute_tool(definition, executor, workspace, transport, arguments)
+            return await _execute_tool(
+                definition,
+                executor,
+                workspace,
+                transport,
+                arguments,
+                authorization_service,
+            )
 
     return Tool(
         fn=handler,
@@ -54,12 +70,38 @@ async def _execute_tool(
     workspace: Workspace,
     transport: str,
     arguments: dict[str, Any],
+    authorization_service: McpClientAuthorizationService | None,
 ) -> dict[str, Any] | CallToolResult:
     spec = definition.spec
     access_token = get_access_token()
     identity = current_client_identity(access_token)
     authenticated = access_token is not None
     client_metadata = identity.audit_metadata() if identity else {}
+    if authorization_service is not None:
+        decision = authorization_service.authorize(identity, spec.name)
+        if not decision.allowed:
+            authorization_service.audit_denial(
+                identity=identity,
+                decision=decision,
+                tool_name=spec.name,
+                transport=transport,
+            )
+            payload = {
+                "tool_name": spec.name,
+                "status": "denied",
+                "content": {},
+                "error_code": "MCP_CLIENT_TOOL_NOT_GRANTED",
+                "error_message": "MCP tool is not available for this client.",
+            }
+            return CallToolResult(
+                content=[
+                    TextContent(
+                        type="text",
+                        text=json.dumps(payload, sort_keys=True, separators=(",", ":")),
+                    )
+                ],
+                is_error=True,
+            )
     call_id = f"mcp-server-{uuid4()}"
     result = await executor.execute(
         ToolInvocation(tool_call_id=call_id, name=spec.name, arguments=arguments),
@@ -76,6 +118,14 @@ async def _execute_tool(
             transport=transport,
             authenticated=authenticated,
             client_identity=client_metadata,
+            authorization={
+                "outcome": "allowed",
+                "principal_id": decision.principal.principal_id,
+                "client_alias": decision.principal.alias,
+                "grant_tool": spec.name,
+            }
+            if authorization_service is not None and decision.principal
+            else {},
         ),
         tools_enabled=True,
         allow_mutations=False,

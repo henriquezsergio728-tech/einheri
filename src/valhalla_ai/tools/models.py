@@ -91,6 +91,7 @@ class ToolExecutionContext(BaseModel):
     transport: str = "internal"
     authenticated: bool = False
     client_identity: dict[str, Any] = Field(default_factory=dict)
+    authorization: dict[str, Any] = Field(default_factory=dict)
 
 
 class ToolResult(BaseModel):
