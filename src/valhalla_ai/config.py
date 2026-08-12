@@ -28,6 +28,16 @@ class OllamaConfig(BaseModel):
     local_general_keep_alive: str = "5m"
     embedding_keep_alive: str = "10m"
 
+    @field_validator("local_fast_keep_alive", "local_general_keep_alive", "embedding_keep_alive")
+    @classmethod
+    def keep_alive_not_blank(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean:
+            raise ValueError("Ollama keep_alive values cannot be empty")
+        if any(char in clean for char in "\x00\r\n"):
+            raise ValueError("Ollama keep_alive values cannot contain control characters")
+        return clean
+
 
 class ModelConfig(BaseModel):
     lightweight: str = "qwen3:4b-instruct"

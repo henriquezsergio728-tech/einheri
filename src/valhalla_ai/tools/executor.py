@@ -359,20 +359,33 @@ class ToolExecutor:
                     "APPROVAL_EXPIRED",
                     approval_id,
                 )
-            self.approvals.set_state(
+            approved_transition = self.approvals.transition_state(
                 approval_id,
-                ApprovalState.APPROVED.value,
+                from_states={ApprovalState.PENDING.value},
+                to_state=ApprovalState.APPROVED.value,
                 field="decided_at",
             )
+            if not approved_transition:
+                return self._approval_error(
+                    invocation,
+                    context,
+                    definition.spec.risk.value,
+                    started,
+                    started_perf,
+                    input_metadata,
+                    "APPROVAL_ALREADY_CONSUMED",
+                    approval_id,
+                )
         try:
             content = await asyncio.wait_for(
                 definition.apply_handler(parsed, context, preview),
                 timeout=self.timeout_seconds,
             )
             if self.approvals is not None:
-                self.approvals.set_state(
+                self.approvals.transition_state(
                     approval_id,
-                    ApprovalState.CONSUMED.value,
+                    from_states={ApprovalState.APPROVED.value},
+                    to_state=ApprovalState.CONSUMED.value,
                     field="consumed_at",
                 )
             content, truncation = _bounded_content(content, self.result_max_chars)

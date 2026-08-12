@@ -121,6 +121,36 @@ class ToolApprovalRepository:
                 values,
             )
 
+    def transition_state(
+        self,
+        approval_id: str,
+        *,
+        from_states: set[str],
+        to_state: str,
+        field: str | None = None,
+    ) -> bool:
+        if not from_states:
+            return False
+        column = {"decided_at", "consumed_at"}.intersection({field or ""})
+        timestamp_column = next(iter(column), None)
+        assignment = "state = ?"
+        values: list[Any] = [to_state]
+        if timestamp_column:
+            assignment += f", {timestamp_column} = datetime('now')"
+        placeholders = ",".join("?" for _ in from_states)
+        values.extend(sorted(from_states))
+        values.append(approval_id)
+        with connect(self.database_path) as connection:
+            cursor = connection.execute(
+                f"""
+                UPDATE tool_approvals
+                SET {assignment}
+                WHERE state IN ({placeholders}) AND approval_id = ?
+                """,
+                values,
+            )
+        return cursor.rowcount == 1
+
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
         with connect(self.database_path) as connection:
             rows = connection.execute(
