@@ -920,6 +920,81 @@ class MultiToolProvider(FakeProvider):
 
 
 @pytest.mark.asyncio
+async def test_local_fast_ordinary_prompt_gets_concision_instruction(tmp_path):
+    settings = _settings(tmp_path)
+    provider = FakeProvider()
+    service = OrchestrationService(
+        settings,
+        provider,
+        TelemetryRepository(settings.storage.database_path),
+    )
+
+    await service.chat(
+        ChatRequest(
+            messages=[ChatMessage(role="user", content="Explain authentication.")],
+            force_model="local-fast",
+            metadata={"client_surface": "cli_interactive"},
+        ),
+        request_id="req-concise",
+    )
+
+    messages = provider.requests[0].messages
+    assert any("Answer concisely and directly." in message.content for message in messages)
+    assert any(message.content == "Explain authentication." for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_local_fast_concision_skips_local_general_and_preserves_detailed_prompt(tmp_path):
+    settings = _settings(tmp_path)
+
+    general_provider = FakeProvider()
+    general_service = OrchestrationService(
+        settings,
+        general_provider,
+        TelemetryRepository(settings.storage.database_path),
+    )
+    await general_service.chat(
+        ChatRequest(
+            messages=[ChatMessage(role="user", content="Explain authentication.")],
+            force_model="local-general",
+            metadata={"client_surface": "cli_interactive"},
+        ),
+        request_id="req-general",
+    )
+
+    detailed_provider = FakeProvider()
+    detailed_service = OrchestrationService(
+        settings,
+        detailed_provider,
+        TelemetryRepository(settings.storage.database_path),
+    )
+    detailed_prompt = (
+        "Give me a detailed explanation of authentication versus authorization "
+        "including several examples."
+    )
+    await detailed_service.chat(
+        ChatRequest(
+            messages=[ChatMessage(role="user", content=detailed_prompt)],
+            force_model="local-fast",
+            metadata={"client_surface": "cli_interactive"},
+        ),
+        request_id="req-detailed",
+    )
+
+    assert not any(
+        "Answer concisely and directly." in message.content
+        for message in general_provider.requests[0].messages
+    )
+    detailed_messages = detailed_provider.requests[0].messages
+    assert any("Answer concisely and directly." in message.content for message in detailed_messages)
+    assert any(
+        "unless the user explicitly asks for detail" in message.content
+        for message in detailed_messages
+    )
+    assert any(message.content == detailed_prompt for message in detailed_messages)
+
+
+@pytest.mark.asyncio
 async def test_orchestration_model_tool_round_trip_and_no_tool_regression(tmp_path):
     settings = _settings(tmp_path)
     root = tmp_path / "repo"
@@ -976,6 +1051,7 @@ async def test_orchestration_model_tool_round_trip_and_no_tool_regression(tmp_pa
     assert provider.requests[0].keep_alive == settings.ollama.local_fast_keep_alive
     assert provider.requests[1].keep_alive == settings.ollama.local_fast_keep_alive
     assert provider.requests[1].tools is None
+    assert "Tools are host-side data sources" in provider.requests[0].messages[0].content
     assert ToolExecutionRepository(settings.storage.database_path).recent()[0]["tool_name"] == (
         "workspace.info"
     )

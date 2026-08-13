@@ -430,9 +430,12 @@ default when workspace or explicit knowledge is active: `local-fast`,
 `num_ctx=4096` by default because the measured prompt plus response budget fits
 well below that window and the model advertises a much larger maximum context.
 Override it with `VALHALLA_AI_LOCAL_FAST_GROUNDED_NUM_CTX` when testing local
-model behavior. Plain local `--no-knowledge` asks keep the larger plain-chat
-token budget, and API/config defaults remain unchanged. Explicit CLI flags
-override the interactive retrieval/output defaults.
+model behavior. Plain local CLI asks without knowledge use a smaller
+interactive `local-fast` output budget of `max_tokens=256` plus a concise answer
+instruction unless the prompt explicitly asks for detail. The chat API schema
+default remains `max_tokens=1000` for compatibility; API normalization is a
+future milestone. Explicit CLI flags override the interactive retrieval/output
+defaults.
 
 `val ai knowledge eval valhalla` runs the small built-in Valhalla retrieval
 diagnostic set and classifies top sources against expected file families. It is

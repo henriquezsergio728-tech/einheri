@@ -52,6 +52,12 @@ from valhalla_ai.tools.models import (
 
 logger = logging.getLogger(__name__)
 
+LOCAL_FAST_CONCISION_INSTRUCTION = (
+    "Answer concisely and directly. Prefer a few sentences or short paragraphs "
+    "unless the user explicitly asks for detail. Avoid unnecessary headings, "
+    "repetition, excessive examples, and repeated summaries."
+)
+
 
 def _metadata_path(value: object) -> Path | None:
     return Path(value) if isinstance(value, str) and value else None
@@ -604,6 +610,22 @@ class OrchestrationService:
             *messages,
         ]
 
+    def _messages_with_local_fast_concision(
+        self,
+        messages: list[ChatMessage],
+        request: ChatRequest,
+        selected_alias: str,
+    ) -> list[ChatMessage]:
+        if (
+            selected_alias != "local-fast"
+            or request.metadata.get("client_surface") != "cli_interactive"
+        ):
+            return messages
+        return [
+            ChatMessage(role="system", content=LOCAL_FAST_CONCISION_INSTRUCTION),
+            *messages,
+        ]
+
     async def _execute_tool_calls(
         self,
         calls: list[ProviderToolCall],
@@ -718,6 +740,11 @@ class OrchestrationService:
             len(request.messages),
         )
         routing_ms = _elapsed_ms(routing_started)
+        provider_messages = self._messages_with_local_fast_concision(
+            provider_messages,
+            request,
+            decision.selected_alias,
+        )
         status = "success"
         error_code: str | None = None
         error_message: str | None = None

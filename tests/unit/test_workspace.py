@@ -16,6 +16,7 @@ from valhalla_ai.api.schemas import (
 from valhalla_ai.cli import main as cli_main
 from valhalla_ai.config import Settings
 from valhalla_ai.knowledge.service import KnowledgeService
+from valhalla_ai.orchestration.service import OrchestrationError
 from valhalla_ai.storage.knowledge import KnowledgeRepository
 from valhalla_ai.storage.workspace import WorkspaceRepository
 
@@ -202,9 +203,10 @@ def test_cli_ask_workspace_precedence(monkeypatch, tmp_path):
     assert service.requests[1].knowledge.collections == ["other"]
     assert opt_out.exit_code == 0
     assert service.requests[2].knowledge is None
+    assert service.requests[2].metadata["client_surface"] == "cli_interactive"
     assert service.requests[2].metadata["workspace_id"]
     assert service.requests[2].metadata["caller_cwd"] == root.as_posix()
-    assert service.requests[2].max_tokens == 1000
+    assert service.requests[2].max_tokens == 256
     assert phrase.exit_code == 0
     assert service.requests[3].tools_enabled is False
     assert conflict.exit_code == 2
@@ -249,6 +251,57 @@ def test_cli_ask_explicit_grounded_overrides_win(monkeypatch, tmp_path):
     assert request.knowledge.context_max_chars == 6000
     assert request.knowledge.max_chunks_per_source == 2
     assert request.max_tokens == 512
+
+    plain = CliRunner().invoke(
+        cli_main.app,
+        ["ask", "question", "--no-knowledge", "--max-tokens", "128"],
+    )
+    assert plain.exit_code == 0
+    assert service.requests[1].knowledge is None
+    assert service.requests[1].max_tokens == 128
+
+
+class TimeoutService:
+    async def chat(self, request, request_id: str):
+        details = {"model": "qwen3:4b-instruct"}
+        if request.knowledge is not None:
+            details.update({"evidence_selected": 3, "context_chars": 4000})
+        raise OrchestrationError("INFERENCE_TIMEOUT", "timeout", details)
+
+
+def test_cli_timeout_guidance_distinguishes_plain_grounded_and_json(
+    monkeypatch,
+    tmp_path,
+):
+    settings = _settings(tmp_path)
+
+    class Provider:
+        async def close(self):
+            return None
+
+    async def fake_service(_settings, **_kwargs):
+        return TimeoutService(), Provider()
+
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+    monkeypatch.setattr(cli_main, "_service", fake_service)
+
+    runner = CliRunner()
+    plain = runner.invoke(cli_main.app, ["ask", "question", "--no-knowledge"])
+    tools = runner.invoke(cli_main.app, ["ask", "question", "--no-knowledge", "--tools"])
+    grounded = runner.invoke(cli_main.app, ["ask", "question", "--knowledge", "repo"])
+    as_json = runner.invoke(cli_main.app, ["ask", "question", "--no-knowledge", "--json"])
+
+    assert plain.exit_code == 1
+    assert "Local inference timed out." in plain.output
+    assert "grounded" not in plain.output.lower()
+    assert "--knowledge-top-k" not in plain.output
+    assert tools.exit_code == 1
+    assert "Tool-assisted local inference timed out." in tools.output
+    assert grounded.exit_code == 1
+    assert "Grounded local inference timed out." in grounded.output
+    assert "--knowledge-top-k" in grounded.output
+    assert as_json.exit_code == 1
+    assert '"code": "INFERENCE_TIMEOUT"' in as_json.output
 
 
 def test_init_adopts_existing_collection_without_reembedding(monkeypatch, tmp_path):

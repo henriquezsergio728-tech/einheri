@@ -64,7 +64,35 @@ INTERACTIVE_GROUNDED_TOP_K = 3
 INTERACTIVE_GROUNDED_CONTEXT_CHARS = 4000
 INTERACTIVE_GROUNDED_MAX_CHUNKS_PER_SOURCE = 1
 INTERACTIVE_GROUNDED_MAX_TOKENS = 384
-PLAIN_LOCAL_MAX_TOKENS = 1000
+PLAIN_LOCAL_MAX_TOKENS = 256
+
+
+def _print_inference_timeout_guidance(
+    exc: OrchestrationError,
+    *,
+    grounded: bool,
+    tools_enabled: bool,
+) -> None:
+    if tools_enabled:
+        typer.echo("Tool-assisted local inference timed out.", err=True)
+    elif grounded:
+        typer.echo("Grounded local inference timed out.", err=True)
+    else:
+        typer.echo("Local inference timed out.", err=True)
+    if grounded and exc.details.get("evidence_selected") is not None:
+        typer.echo(
+            "Evidence: "
+            f"{exc.details.get('evidence_selected')} chunks, "
+            f"{exc.details.get('context_chars')} chars",
+            err=True,
+        )
+    if grounded:
+        typer.echo(
+            "Try: --knowledge-top-k 3 --knowledge-context-chars 4500 --max-tokens 256",
+            err=True,
+        )
+    else:
+        typer.echo("Try: --max-tokens 160", err=True)
 
 
 async def _service(
@@ -1827,6 +1855,8 @@ def ask(
     async def run() -> int:
         settings = load_settings()
         provider = None
+        knowledge_request = None
+        effective_tools = tools
         try:
             if no_knowledge and knowledge:
                 typer.echo("--no-knowledge cannot be combined with --knowledge", err=True)
@@ -1860,13 +1890,14 @@ def ask(
                     else PLAIN_LOCAL_MAX_TOKENS
                 )
             )
-            effective_tools = tools
-            metadata = {}
+            metadata = {"client_surface": "cli_interactive"}
             if workspace is not None:
-                metadata = {
-                    "workspace_id": workspace.workspace_id,
-                    "caller_cwd": _invocation_cwd().as_posix(),
-                }
+                metadata.update(
+                    {
+                        "workspace_id": workspace.workspace_id,
+                        "caller_cwd": _invocation_cwd().as_posix(),
+                    }
+                )
             try:
                 service, provider = await _service(
                     settings,
@@ -1898,17 +1929,10 @@ def ask(
             )
         except OrchestrationError as exc:
             if not as_json and exc.code == "INFERENCE_TIMEOUT":
-                typer.echo("Local grounded inference timed out.", err=True)
-                if exc.details.get("evidence_selected") is not None:
-                    typer.echo(
-                        "Evidence: "
-                        f"{exc.details.get('evidence_selected')} chunks, "
-                        f"{exc.details.get('context_chars')} chars",
-                        err=True,
-                    )
-                typer.echo(
-                    "Try: --knowledge-top-k 3 --knowledge-context-chars 4500 --max-tokens 256",
-                    err=True,
+                _print_inference_timeout_guidance(
+                    exc,
+                    grounded=knowledge_request is not None,
+                    tools_enabled=effective_tools,
                 )
             _print_json(
                 {
