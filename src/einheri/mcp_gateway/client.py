@@ -15,8 +15,8 @@ from einheri.config import McpServerConfig
 from einheri.mcp_gateway.models import (
     McpToolCallResult,
     McpToolDescriptor,
+    einheri_tool_name,
     import_by_remote,
-    valhalla_tool_name,
 )
 
 
@@ -61,12 +61,12 @@ class LocalStdioMcpClient:
             seen_names.add(remote_name)
             imported = import_by_remote(self.server, remote_name)
             schema = _bounded_schema(item.get("inputSchema") or {}, self.max_schema_chars)
-            valhalla_name = valhalla_tool_name(self.server.name, remote_name)
+            einheri_name = einheri_tool_name(self.server.name, remote_name)
             descriptors.append(
                 McpToolDescriptor(
                     server_name=self.server.name,
                     remote_name=remote_name,
-                    valhalla_name=valhalla_name,
+                    einheri_name=einheri_name,
                     description=str(item.get("description", ""))[: self.max_description_chars],
                     input_schema=schema,
                     configured=imported is not None,
@@ -205,7 +205,7 @@ def _bounded_schema(value: Any, max_chars: int) -> dict[str, Any]:
     encoded = json.dumps(value, sort_keys=True, default=str)
     if len(encoded) <= max_chars:
         return value
-    return {"type": "object", "properties": {}, "x-valhalla-blocked": "schema_too_large"}
+    return {"type": "object", "properties": {}, "x-einheri-blocked": "schema_too_large"}
 
 
 def _normalize_result_content(result: dict[str, Any]) -> dict[str, Any]:

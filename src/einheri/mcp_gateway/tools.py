@@ -28,10 +28,10 @@ async def import_mcp_tools(settings: Settings, registry: ToolRegistry) -> list[s
     config_service = McpConfigurationService(settings)
     if not config_service.override_active:
         for server, descriptor in config_service.importable_tools():
-            if descriptor.valhalla_name in native_names or registry.get(descriptor.valhalla_name):
+            if descriptor.einheri_name in native_names or registry.get(descriptor.einheri_name):
                 continue
             registry.register(_definition(settings, server, descriptor.remote_name, descriptor))
-            imported.append(descriptor.valhalla_name)
+            imported.append(descriptor.einheri_name)
         return imported
     if not settings.mcp.enabled:
         return []
@@ -52,12 +52,12 @@ async def import_mcp_tools(settings: Settings, registry: ToolRegistry) -> list[s
             policy = import_by_remote(server, descriptor.remote_name)
             if policy is None or not policy.enabled:
                 continue
-            if descriptor.valhalla_name in native_names or registry.get(descriptor.valhalla_name):
+            if descriptor.einheri_name in native_names or registry.get(descriptor.einheri_name):
                 continue
             if policy.risk != "READ_ONLY":
                 continue
             registry.register(_definition(settings, server, descriptor.remote_name, descriptor))
-            imported.append(descriptor.valhalla_name)
+            imported.append(descriptor.einheri_name)
     return imported
 
 
@@ -83,7 +83,7 @@ def _definition(
 
     return ToolDefinition(
         spec=ToolSpec(
-            name=descriptor.valhalla_name,
+            name=descriptor.einheri_name,
             description=str(descriptor.description)[: settings.mcp.max_description_chars],
             input_schema=_provider_schema(descriptor.input_schema),
             risk=ToolRisk.READ_ONLY,
@@ -100,6 +100,6 @@ def _definition(
 def _provider_schema(schema: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(schema, dict):
         return {"type": "object", "additionalProperties": True}
-    if schema.get("x-valhalla-blocked") == "schema_too_large":
+    if schema.get("x-einheri-blocked") == "schema_too_large":
         return {"type": "object", "additionalProperties": True}
     return schema

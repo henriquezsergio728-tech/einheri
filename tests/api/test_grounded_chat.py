@@ -59,7 +59,7 @@ def _settings(tmp_path: Path, *, hybrid: bool = False, max_chars: int = 8000) ->
 async def _indexed_app(settings: Settings, provider: FakeProvider, tmp_path: Path):
     app = create_test_app(settings, provider, FakeCloudProvider())
     service = app.state.knowledge_service
-    service.create_collection("valhalla")
+    service.create_collection("example")
     docs = tmp_path / "docs"
     docs.mkdir()
     (docs / "inference.md").write_text(
@@ -71,7 +71,7 @@ async def _indexed_app(settings: Settings, provider: FakeProvider, tmp_path: Pat
         "Cloud requests are budgeted with configured conservative cost ceilings.\n",
         encoding="utf-8",
     )
-    await service.index_path("valhalla", docs)
+    await service.index_path("example", docs)
     provider.embedding_requests.clear()
     return app
 
@@ -119,7 +119,7 @@ async def test_local_grounded_chat_injects_bounded_untrusted_evidence(tmp_path):
                     {"role": "user", "content": "Earlier question"},
                     {"role": "user", "content": "Which provider is used for local inference?"},
                 ],
-                "knowledge": {"collections": ["valhalla"], "mode": "hybrid", "top_k": 2},
+                "knowledge": {"collections": ["example"], "mode": "hybrid", "top_k": 2},
             },
         )
     body = response.json()
@@ -152,7 +152,7 @@ async def test_grounded_local_fast_uses_measured_num_ctx(tmp_path):
             "/v1/chat",
             json={
                 "messages": [{"role": "user", "content": "How does local inference work?"}],
-                "knowledge": {"collections": ["valhalla"], "mode": "hybrid", "top_k": 1},
+                "knowledge": {"collections": ["example"], "mode": "hybrid", "top_k": 1},
             },
         )
         plain = await client.post(
@@ -177,7 +177,7 @@ async def test_unknown_model_citation_cannot_create_structured_citation(tmp_path
             "/v1/chat",
             json={
                 "messages": [{"role": "user", "content": "Answer with [K99]"}],
-                "knowledge": {"collections": ["valhalla"], "mode": "hybrid", "top_k": 1},
+                "knowledge": {"collections": ["example"], "mode": "hybrid", "top_k": 1},
             },
         )
     citations = response.json()["knowledge"]["citations"]
@@ -505,7 +505,7 @@ async def test_cloud_direct_blocks_knowledge_without_second_consent(tmp_path):
                 "messages": [{"role": "user", "content": "How are requests budgeted?"}],
                 "execution_mode": "cloud_direct",
                 "allow_cloud": True,
-                "knowledge": {"collections": ["valhalla"], "mode": "hybrid", "top_k": 1},
+                "knowledge": {"collections": ["example"], "mode": "hybrid", "top_k": 1},
             },
         )
     assert response.status_code == 403
@@ -536,7 +536,7 @@ async def test_cloud_direct_requires_both_cloud_permissions_independently(tmp_pa
                 "execution_mode": "cloud_direct",
                 "allow_cloud": False,
                 "allow_knowledge_cloud": True,
-                "knowledge": {"collections": ["valhalla"], "mode": "hybrid", "top_k": 1},
+                "knowledge": {"collections": ["example"], "mode": "hybrid", "top_k": 1},
             },
         )
     assert response.status_code == 403
@@ -569,7 +569,7 @@ async def test_local_first_suppresses_auto_escalation_when_knowledge_cloud_block
                 "task_type": "architecture",
                 "execution_mode": "local_first",
                 "allow_cloud": True,
-                "knowledge": {"collections": ["valhalla"], "mode": "hybrid", "top_k": 1},
+                "knowledge": {"collections": ["example"], "mode": "hybrid", "top_k": 1},
             },
         )
     body = response.json()
@@ -605,7 +605,7 @@ async def test_authorized_cloud_paths_use_single_retrieval_and_expected_calls(tm
                 "execution_mode": "cloud_direct",
                 "allow_cloud": True,
                 "allow_knowledge_cloud": True,
-                "knowledge": {"collections": ["valhalla"], "mode": "hybrid", "top_k": 1},
+                "knowledge": {"collections": ["example"], "mode": "hybrid", "top_k": 1},
             },
         )
     assert direct.status_code == 200
@@ -613,7 +613,7 @@ async def test_authorized_cloud_paths_use_single_retrieval_and_expected_calls(tm
     assert len(provider.embedding_requests) == 1
     assert len(cloud.requests) == 1
     assert (
-        sum("valhalla_knowledge" in message.content for message in cloud.requests[0].messages) == 1
+        sum("einheri_knowledge" in message.content for message in cloud.requests[0].messages) == 1
     )
 
 
@@ -635,7 +635,7 @@ async def test_local_then_cloud_review_boundary_and_authorized_reuse(tmp_path):
                 "messages": [{"role": "user", "content": "How are requests budgeted?"}],
                 "execution_mode": "local_then_cloud_review",
                 "allow_cloud": True,
-                "knowledge": {"collections": ["valhalla"], "mode": "hybrid", "top_k": 1},
+                "knowledge": {"collections": ["example"], "mode": "hybrid", "top_k": 1},
             },
         )
         allowed = await client.post(
@@ -645,7 +645,7 @@ async def test_local_then_cloud_review_boundary_and_authorized_reuse(tmp_path):
                 "execution_mode": "local_then_cloud_review",
                 "allow_cloud": True,
                 "allow_knowledge_cloud": True,
-                "knowledge": {"collections": ["valhalla"], "mode": "hybrid", "top_k": 1},
+                "knowledge": {"collections": ["example"], "mode": "hybrid", "top_k": 1},
             },
         )
 
@@ -658,7 +658,7 @@ async def test_local_then_cloud_review_boundary_and_authorized_reuse(tmp_path):
     assert allowed.json()["provider"] == "litellm"
     assert len(allowed.json()["attempts"]) == 2
     review_messages = cloud.requests[0].messages
-    assert sum("valhalla_knowledge" in message.content for message in review_messages) == 1
+    assert sum("einheri_knowledge" in message.content for message in review_messages) == 1
     assert review_messages[-1].role == "assistant"
     assert review_messages[-1].content.startswith("Local draft for review:")
     assert allowed.json()["knowledge"]["used"] is True

@@ -190,7 +190,7 @@ def _python_command() -> str:
 def _stdio_env(settings: Settings) -> dict[str, str]:
     env = os.environ.copy()
     env["EINHERI_DATABASE_PATH"] = str(settings.storage.database_path)
-    env["UV_CACHE_DIR"] = "/tmp/valhalla-uv-cache"
+    env["UV_CACHE_DIR"] = "/tmp/einheri-uv-cache"
     env.pop("EINHERI_MCP_SERVERS_JSON", None)
     env.pop("OPENAI_API_KEY", None)
     return env

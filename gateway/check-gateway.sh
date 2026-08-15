@@ -30,10 +30,10 @@ check_env LITELLM_MASTER_KEY || failures=$((failures + 1))
 if [[ -n "${LITELLM_MASTER_KEY:-}" ]]; then
   if curl --silent --show-error --fail \
     -H "authorization: Bearer ${LITELLM_MASTER_KEY}" \
-    "${URL}/v1/models" >/tmp/valhalla-litellm-models.json; then
+    "${URL}/v1/models" >/tmp/einheri-litellm-models.json; then
     echo "gateway: reachable"
-    grep -q '"cloud-fast"' /tmp/valhalla-litellm-models.json && echo "cloud-fast: advertised" || failures=$((failures + 1))
-    grep -q '"cloud-expert"' /tmp/valhalla-litellm-models.json && echo "cloud-expert: advertised" || failures=$((failures + 1))
+    grep -q '"cloud-fast"' /tmp/einheri-litellm-models.json && echo "cloud-fast: advertised" || failures=$((failures + 1))
+    grep -q '"cloud-expert"' /tmp/einheri-litellm-models.json && echo "cloud-expert: advertised" || failures=$((failures + 1))
   else
     echo "gateway: unavailable"
     failures=$((failures + 1))

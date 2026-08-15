@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from einheri.config import OfflinePolicyViolation, Settings, load_settings
+from einheri.paths import default_paths
 
 
 def test_environment_overrides(tmp_path):
@@ -45,6 +46,89 @@ def test_environment_overrides(tmp_path):
     assert settings.knowledge.target_chunk_chars == 900
     assert settings.knowledge.chunk_overlap_chars == 90
     assert settings.knowledge.chat_max_chunks_per_source == 2
+
+
+def test_xdg_roots_drive_default_paths(tmp_path):
+    env = {
+        "HOME": str(tmp_path / "home"),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "XDG_DATA_HOME": str(tmp_path / "data"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+    }
+
+    paths = default_paths(env)
+    settings = load_settings(env=env)
+
+    assert paths.config_dir == tmp_path / "config" / "einheri"
+    assert paths.config_file == tmp_path / "config" / "einheri" / "config.yaml"
+    assert paths.data_dir == tmp_path / "data" / "einheri"
+    assert paths.database_file == tmp_path / "data" / "einheri" / "einheri.db"
+    assert paths.cache_dir == tmp_path / "cache" / "einheri"
+    assert settings.storage.database_path == paths.database_file
+
+
+def test_xdg_roots_fall_back_under_home(tmp_path):
+    env = {"HOME": str(tmp_path / "home")}
+
+    paths = default_paths(env)
+    settings = load_settings(env=env)
+
+    assert paths.config_dir == tmp_path / "home" / ".config" / "einheri"
+    assert paths.data_dir == tmp_path / "home" / ".local" / "share" / "einheri"
+    assert paths.cache_dir == tmp_path / "home" / ".cache" / "einheri"
+    assert settings.storage.database_path == paths.database_file
+
+
+def test_config_and_database_overrides_take_precedence(tmp_path):
+    config = tmp_path / "explicit.yaml"
+    configured_db = tmp_path / "configured.db"
+    env_db = tmp_path / "env.db"
+    config.write_text(
+        f"profile: offline\nstorage:\n  database_path: {configured_db}\n",
+        encoding="utf-8",
+    )
+    env = {
+        "HOME": str(tmp_path / "home"),
+        "XDG_CONFIG_HOME": str(tmp_path / "ignored-config-root"),
+        "XDG_DATA_HOME": str(tmp_path / "ignored-data-root"),
+        "EINHERI_CONFIG": str(config),
+    }
+
+    configured = load_settings(env=env)
+    overridden = load_settings(env={**env, "EINHERI_DATABASE_PATH": str(env_db)})
+
+    assert configured.storage.database_path == configured_db
+    assert overridden.storage.database_path == env_db
+
+
+def test_no_legacy_environment_fallback(tmp_path):
+    legacy_prefix = "VAL" + "HALLA"
+    legacy_db = tmp_path / "legacy.db"
+    env = {
+        "HOME": str(tmp_path / "home"),
+        f"{legacy_prefix}_HOME": str(tmp_path / "legacy-host"),
+        f"{legacy_prefix}_AI_DATABASE_PATH": str(legacy_db),
+    }
+
+    settings = load_settings(env=env)
+
+    assert settings.storage.database_path == default_paths(env).database_file
+    assert settings.storage.database_path != legacy_db
+
+
+def test_fresh_empty_state_defaults_are_valid(tmp_path):
+    env = {
+        "HOME": str(tmp_path / "home"),
+        "XDG_CONFIG_HOME": str(tmp_path / "fresh-config"),
+        "XDG_DATA_HOME": str(tmp_path / "fresh-data"),
+        "XDG_CACHE_HOME": str(tmp_path / "fresh-cache"),
+    }
+
+    settings = load_settings(env=env)
+
+    assert settings.profile == "offline"
+    assert settings.storage.database_path == tmp_path / "fresh-data" / "einheri" / "einheri.db"
+    assert not settings.storage.database_path.exists()
 
 
 def test_default_lightweight_model_is_instruct():

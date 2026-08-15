@@ -18,9 +18,9 @@ from pydantic import (
     model_validator,
 )
 
+from einheri.paths import default_paths
+
 SERVICE_NAME = "einheri"
-ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CONFIG_PATH = ROOT / "config" / "offline.yaml"
 
 
 class NetworkConfig(BaseModel):
@@ -199,7 +199,7 @@ class RoutingConfig(BaseModel):
 
 
 class StorageConfig(BaseModel):
-    database_path: Path = Path("./data/einheri.db")
+    database_path: Path = Field(default_factory=lambda: default_paths().database_file)
     log_content: bool = False
 
 
@@ -717,9 +717,13 @@ def _validate_jwks_url(value: str) -> None:
 
 
 def load_settings(config_path: Path | None = None, env: dict[str, str] | None = None) -> Settings:
-    path = config_path or Path(os.environ.get("EINHERI_CONFIG", DEFAULT_CONFIG_PATH))
+    environ = env or os.environ
+    paths = default_paths(environ)
+    path = config_path or Path(environ.get("EINHERI_CONFIG", paths.config_file))
     raw = _load_simple_yaml(path) if path.exists() else {}
-    settings = Settings.model_validate(_merge_env(raw, env or os.environ))
+    if "storage" not in raw or "database_path" not in raw.get("storage", {}):
+        raw.setdefault("storage", {})["database_path"] = paths.database_file
+    settings = Settings.model_validate(_merge_env(raw, environ))
     settings.enforce_offline_policy()
     return settings
 

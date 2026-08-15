@@ -47,7 +47,7 @@ authentication, and multi-tenancy.
 
 ## Phase 3A Knowledge Foundation
 
-Knowledge collections are local project scopes such as `valhalla`, `fin-core`, or
+Knowledge collections are local project scopes such as `example`, `fin-core`, or
 `personal-notes`. Phase 3A can index explicitly provided local files or directories into
 SQLite, embed chunks through Ollama `/api/embed`, and return retrieved evidence through API
 and CLI search. Retrieval results are not injected into `/v1/chat` yet; that is Phase 3B.
@@ -280,11 +280,11 @@ uv run ein usage --days 7
 uv run ein history --limit 20
 uv run ein doctor
 uv run ein knowledge collections
-uv run ein knowledge create valhalla
-uv run ein knowledge index valhalla ~/Einheri
-uv run ein knowledge status valhalla
-uv run ein knowledge search valhalla "How does local inference work?"
-uv run ein knowledge delete valhalla
+uv run ein knowledge create example
+uv run ein knowledge index example ~/Einheri
+uv run ein knowledge status example
+uv run ein knowledge search example "How does local inference work?"
+uv run ein knowledge delete example
 ```
 
 From an installed environment:
@@ -292,7 +292,7 @@ From an installed environment:
 ```bash
 ein status
 ein ask "Explain CAP theorem"
-ein knowledge search valhalla "How does local inference work?"
+ein knowledge search example "How does local inference work?"
 ```
 
 The standalone package entrypoint preserves the caller working directory for
@@ -393,7 +393,7 @@ references. It does not store secret values. Use env refs to pass selected host
 variables by name at launch time:
 
 ```bash
-ein mcp env-ref set demo API_TOKEN VALHALLA_DEMO_API_TOKEN
+ein mcp env-ref set demo API_TOKEN EINHERI_DEMO_API_TOKEN
 ein mcp env-ref list demo
 ```
 
@@ -434,7 +434,7 @@ default remains `max_tokens=1000` for compatibility; API normalization is a
 future milestone. Explicit CLI flags override the interactive retrieval/output
 defaults.
 
-`ein knowledge eval valhalla` runs the small built-in Einheri retrieval
+`ein knowledge eval example` runs the small built-in Einheri retrieval
 diagnostic set and classifies top sources against expected file families. It is
 intended for source-level retrieval inspection, not answer grading.
 
@@ -672,7 +672,8 @@ Unknown aliases are rejected. The service does not silently fall back from 8B to
 
 ## Telemetry And Privacy
 
-SQLite is initialized automatically at `./data/einheri.db` unless overridden.
+SQLite is initialized automatically at the XDG data path, usually
+`~/.local/share/einheri/einheri.db`, unless overridden.
 
 One row is stored per inference request with request ID, timestamps, profile, task type, selected model, score, route reason, status, prompt length, message count, token counts when available, timings, error metadata, and user-provided metadata.
 

@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from einheri.config import McpServerConfig, Settings
 from einheri.mcp_gateway.client import LocalStdioMcpClient
-from einheri.mcp_gateway.models import McpToolDescriptor, valhalla_tool_name
+from einheri.mcp_gateway.models import McpToolDescriptor, einheri_tool_name
 from einheri.storage.mcp import McpConfigurationRepository
 
 READ_ONLY = "READ_ONLY"
@@ -308,7 +308,7 @@ class McpConfigurationService:
         return {
             "server_name": server["name"],
             "remote_name": remote_name,
-            "valhalla_name": valhalla_tool_name(server["name"], remote_name),
+            "einheri_name": einheri_tool_name(server["name"], remote_name),
             "description": discovered.get("description", "") if discovered else "",
             "input_schema": discovered.get("input_schema", {}) if discovered else {},
             "schema_hash": discovered.get("schema_hash") if discovered else None,
@@ -338,7 +338,7 @@ class McpConfigurationService:
                         McpToolDescriptor(
                             server_name=server["name"],
                             remote_name=state["remote_name"],
-                            valhalla_name=state["valhalla_name"],
+                            einheri_name=state["einheri_name"],
                             description=state["description"],
                             input_schema=state["input_schema"],
                             configured=True,

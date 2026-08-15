@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -85,7 +86,7 @@ def test_workspace_storage_resolution_and_run_state(tmp_path):
 
 def test_invocation_cwd_prefers_wrapper_env(monkeypatch, tmp_path):
     external = tmp_path / "external"
-    internal = tmp_path / "Einheri" / "services" / "ai"
+    internal = tmp_path / "Einheri" / "runtime"
     external.mkdir()
     internal.mkdir(parents=True)
     monkeypatch.chdir(internal)
@@ -101,6 +102,38 @@ def test_direct_invocation_uses_actual_cwd(monkeypatch, tmp_path):
     monkeypatch.delenv("EINHERI_INVOKE_CWD", raising=False)
 
     assert cli_main._invocation_cwd() == cwd.resolve()
+
+
+def test_workspace_outside_einheri_repo_and_non_git_resolution(tmp_path):
+    settings = _settings(tmp_path)
+    repo = WorkspaceRepository(settings.storage.database_path)
+    root = tmp_path / "standalone-workspace"
+    child = root / "src"
+    child.mkdir(parents=True)
+    collection = _collection(settings, "standalone")
+
+    workspace = repo.create_workspace(
+        name="standalone",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+
+    assert repo.resolve(root).workspace_id == workspace.workspace_id
+    assert repo.resolve(child).workspace_id == workspace.workspace_id
+    assert repo.resolve(tmp_path / "unregistered") is None
+    assert not (root / ".git").exists()
+
+
+def test_workspace_root_uses_git_when_available_and_plain_path_otherwise(tmp_path):
+    git_root = tmp_path / "git-project"
+    nested = git_root / "src"
+    plain = tmp_path / "plain-project"
+    nested.mkdir(parents=True)
+    plain.mkdir()
+    subprocess.run(["git", "init"], cwd=git_root, check=True, capture_output=True)
+
+    assert cli_main._workspace_root(str(nested)) == git_root.resolve()
+    assert cli_main._workspace_root(str(plain)) == plain.resolve()
 
 
 def test_progress_events_are_metadata_only(tmp_path):
@@ -309,13 +342,13 @@ def test_init_adopts_existing_collection_without_reembedding(monkeypatch, tmp_pa
     provider = FakeProvider()
     repository = KnowledgeRepository(settings.storage.database_path)
     service = KnowledgeService(settings, repository, provider)
-    collection = service.create_collection("valhalla")
+    collection = service.create_collection("example")
     root = tmp_path / "Einheri"
     root.mkdir()
     readme = root / "README.md"
     readme.write_text("Einheri prevents cloud cost underestimation.\n", encoding="utf-8")
 
-    first = asyncio.run(service.index_path("valhalla", root))
+    first = asyncio.run(service.index_path("example", root))
     requests_after_first_index = len(provider.embedding_requests)
     provider.embedding_requests.clear()
 
@@ -334,18 +367,18 @@ def test_init_adopts_existing_collection_without_reembedding(monkeypatch, tmp_pa
     monkeypatch.setattr(cli_main, "_knowledge_service", fake_knowledge_service)
     monkeypatch.setenv("EINHERI_INVOKE_CWD", str(root))
 
-    result = CliRunner().invoke(cli_main.app, ["init", "--name", "valhalla"])
+    result = CliRunner().invoke(cli_main.app, ["init", "--name", "example"])
 
     assert result.exit_code == 0
     collections = repository.list_collections()
-    assert [item.name for item in collections] == ["valhalla"]
+    assert [item.name for item in collections] == ["example"]
     assert collections[0].collection_id == collection.collection_id
-    status = repository.status("valhalla")
+    status = repository.status("example")
     assert status["documents"] == first["documents_indexed"]
     assert status["chunks"] == first["chunks_created"]
     assert provider.embedding_requests == []
     assert requests_after_first_index > 0
-    workspace_status = WorkspaceRepository(settings.storage.database_path).status("valhalla")
+    workspace_status = WorkspaceRepository(settings.storage.database_path).status("example")
     assert workspace_status["workspace"]["collection_id"] == collection.collection_id
     assert workspace_status["last_run"]["status"] == "completed"
     assert workspace_status["last_run"]["files_unchanged"] == 1

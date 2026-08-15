@@ -28,4 +28,4 @@ curl_json \
   "${BASE_URL}/v1/chat" >/dev/null
 echo "chat: ok"
 
-echo "valhalla ai smoke test: ok"
+echo "einheri smoke test: ok"

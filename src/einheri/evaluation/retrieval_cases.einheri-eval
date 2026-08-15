@@ -57,7 +57,7 @@
     "id": "Q6",
     "query": "How does the global val launcher preserve the caller working directory?",
     "families": [
-      "VALHALLA_CALLER_CWD",
+      "EINHERI_CALLER_CWD",
       "cli install",
       "val",
       "test_global_cli",

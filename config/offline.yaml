@@ -26,10 +26,6 @@ routing:
   complexity_threshold: 4
   allow_model_fallback: false
 
-storage:
-  database_path: ./data/valhalla-ai.db
-  log_content: false
-
 limits:
   max_body_bytes: 262144
   max_messages: 32

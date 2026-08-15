@@ -20,7 +20,7 @@ from einheri.orchestration.service import OrchestrationService
 from einheri.providers.base import ProviderChatRequest, ProviderChatResponse, ProviderToolCall
 from einheri.storage.knowledge import KnowledgeRepository
 from einheri.storage.repository import TelemetryRepository
-from einheri.storage.tools import ToolExecutionRepository
+from einheri.storage.tools import ToolApprovalRepository, ToolExecutionRepository
 from einheri.storage.workspace import WorkspaceRepository
 from einheri.tools.builtins import build_tool_registry
 from einheri.tools.executor import ToolExecutor
@@ -136,13 +136,54 @@ def test_mcp_config_rejects_remote_urls_and_duplicates(tmp_path):
         )
 
 
+def test_default_state_database_holds_approvals_and_mcp_without_legacy_host(tmp_path, monkeypatch):
+    legacy_prefix = "VAL" + "HALLA"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.delenv(f"{legacy_prefix}_HOME", raising=False)
+    monkeypatch.delenv(f"{legacy_prefix}_AI_DATABASE_PATH", raising=False)
+    settings = Settings()
+
+    assert settings.storage.database_path == tmp_path / "data" / "einheri" / "einheri.db"
+    assert "legacy-host" not in settings.storage.database_path.as_posix()
+
+    approvals = ToolApprovalRepository(settings.storage.database_path)
+    approvals.create(
+        {
+            "approval_id": "approval-xdg",
+            "request_id": "req-xdg",
+            "tool_call_id": "call-xdg",
+            "workspace_id": "workspace-xdg",
+            "tool_name": "workspace.patch",
+            "risk": "MUTATING",
+            "invocation_hash": "inv",
+            "preview_hash": "preview",
+            "precondition_hash": "pre",
+            "state": "PENDING",
+            "created_at": "2026-08-15T00:00:00+00:00",
+            "expires_at": "2026-08-15T00:05:00+00:00",
+            "metadata": {"path": "README.md"},
+        }
+    )
+    McpConfigurationService(settings).add_server(
+        "demo",
+        _python_command(),
+        _server_args(),
+        _project_root().as_posix(),
+    )
+
+    with sqlite3.connect(settings.storage.database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM tool_approvals").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM mcp_servers").fetchone()[0] == 1
+
+
 def test_mcp_minimal_env_preserves_runtime_cache_without_cloud_secrets(monkeypatch):
-    monkeypatch.setenv("UV_CACHE_DIR", "/tmp/valhalla-uv-cache")
+    monkeypatch.setenv("UV_CACHE_DIR", "/tmp/einheri-uv-cache")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
 
     env = _minimal_env({"CHILD_FLAG": "1"})
 
-    assert env["UV_CACHE_DIR"] == "/tmp/valhalla-uv-cache"
+    assert env["UV_CACHE_DIR"] == "/tmp/einheri-uv-cache"
     assert env["CHILD_FLAG"] == "1"
     assert "OPENAI_API_KEY" not in env
 
@@ -265,12 +306,12 @@ async def test_persistent_mcp_schema_drift_blocks_until_reallowed(tmp_path, monk
 @pytest.mark.asyncio
 async def test_persistent_mcp_missing_tool_and_secret_env_ref(tmp_path, monkeypatch):
     monkeypatch.setenv("MCP_TEST_TOOL_SET", "normal")
-    monkeypatch.setenv("VALHALLA_SECRET_SOURCE", "SUPER_SECRET_MCP_TEST_VALUE")
+    monkeypatch.setenv("EINHERI_SECRET_SOURCE", "SUPER_SECRET_MCP_TEST_VALUE")
     settings = _persistent_settings(tmp_path)
     service = McpConfigurationService(settings)
     service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
     service.set_env_ref("demo", "MCP_DEMO_TOOL_SET", "MCP_TEST_TOOL_SET")
-    service.set_env_ref("demo", "CHILD_SECRET", "VALHALLA_SECRET_SOURCE")
+    service.set_env_ref("demo", "CHILD_SECRET", "EINHERI_SECRET_SOURCE")
     await service.refresh("demo")
     service.allow_tool("demo", "add", "READ_ONLY")
     service.set_enabled("demo", True)
@@ -283,7 +324,7 @@ async def test_persistent_mcp_missing_tool_and_secret_env_ref(tmp_path, monkeypa
 
     database_bytes = settings.storage.database_path.read_bytes()
     assert b"SUPER_SECRET_MCP_TEST_VALUE" not in database_bytes
-    assert b"VALHALLA_SECRET_SOURCE" in database_bytes
+    assert b"EINHERI_SECRET_SOURCE" in database_bytes
 
 
 def test_persistent_mcp_env_override_refuses_mutation(tmp_path, monkeypatch):
@@ -324,7 +365,7 @@ async def test_mcp_discovery_allowlist_and_malicious_description(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_mcp_direct_execution_uses_valhalla_executor_and_audit(tmp_path, monkeypatch):
+async def test_mcp_direct_execution_uses_einheri_executor_and_audit(tmp_path, monkeypatch):
     monkeypatch.setenv("EINHERI_MCP_SERVERS_JSON", "test-override")
     settings = _settings(tmp_path)
     provider = FakeProvider()
@@ -383,7 +424,7 @@ async def test_mcp_process_failures_are_normalized(tmp_path):
             "servers": [
                 {
                     "name": "missing",
-                    "command": "/tmp/valhalla-missing-mcp-executable",
+                    "command": "/tmp/einheri-missing-mcp-executable",
                     "tools": [{"remote_name": "add", "risk": "READ_ONLY"}],
                 }
             ],

@@ -19,6 +19,7 @@ from einheri.config import Settings, load_settings
 from einheri.git_inspection import GitAdapter
 from einheri.orchestration.router import DeterministicRouter
 from einheri.orchestration.service import OrchestrationError, OrchestrationService
+from einheri.paths import default_paths
 from einheri.security.workspace_paths import WorkspacePathPolicy
 from einheri.storage.database import check_writable
 from einheri.storage.knowledge import KnowledgeRepository
@@ -1502,7 +1503,7 @@ def mcp_tools(
                     "IMPORTED" if item["enabled"] else item["blocked_reason"]
                 )
                 typer.echo(
-                    f"{item['remote_name']}\t{item['valhalla_name']}\t"
+                    f"{item['remote_name']}\t{item['einheri_name']}\t"
                     f"{item.get('risk') or '-'}\t{status}\t{item['description'][:80]}"
                 )
         return 0
@@ -1531,7 +1532,7 @@ def mcp_allow_tool(
         _print_json(state)
         return
     typer.echo("Allowed:")
-    typer.echo(f"  {state['valhalla_name']}")
+    typer.echo(f"  {state['einheri_name']}")
     typer.echo("risk:")
     typer.echo(f"  {state['risk']}")
     typer.echo("schema:")
@@ -2070,7 +2071,16 @@ def benchmark(
 def perf_status(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
     """Show local performance policy without running model inference."""
     settings = load_settings()
+    paths = default_paths()
     data = {
+        "service": "einheri",
+        "paths": {
+            "config_dir": paths.config_dir,
+            "data_dir": paths.data_dir,
+            "cache_dir": paths.cache_dir,
+            "config_file": paths.config_file,
+            "database_file": settings.storage.database_path,
+        },
         "models": {
             "aliases": settings.local_model_aliases,
             "embedding": settings.models.embedding,
@@ -2115,6 +2125,10 @@ def perf_status(as_json: Annotated[bool, typer.Option("--json")] = False) -> Non
         _print_json(data)
         return
     typer.echo("Performance")
+    typer.echo(f"  service          {data['service']}")
+    typer.echo(f"  config          {paths.config_file}")
+    typer.echo(f"  database        {settings.storage.database_path}")
+    typer.echo(f"  cache           {paths.cache_dir}")
     typer.echo(f"  local-fast       {data['models']['aliases']['local-fast']}")
     typer.echo(f"  local-general    {data['models']['aliases']['local-general']}")
     typer.echo(f"  embedding        {data['models']['embedding']}")
@@ -2705,6 +2719,7 @@ def doctor(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
         except Exception as exc:
             typer.echo(f"config: failed: {exc}", err=True)
             return 1
+        paths = default_paths()
         checks: list[dict] = [
             {
                 "name": "Python",
@@ -2716,6 +2731,24 @@ def doctor(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
                 "name": "Profile",
                 "status": "PASS",
                 "detail": settings.profile,
+                "fix": None,
+            },
+            {
+                "name": "Config",
+                "status": "PASS",
+                "detail": str(paths.config_file),
+                "fix": None,
+            },
+            {
+                "name": "Data root",
+                "status": "PASS",
+                "detail": str(paths.data_dir),
+                "fix": None,
+            },
+            {
+                "name": "Cache root",
+                "status": "PASS",
+                "detail": str(paths.cache_dir),
                 "fix": None,
             },
         ]

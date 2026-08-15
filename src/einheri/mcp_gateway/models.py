@@ -10,7 +10,7 @@ from einheri.config import McpServerConfig, McpToolImportConfig
 class McpToolDescriptor(BaseModel):
     server_name: str
     remote_name: str
-    valhalla_name: str
+    einheri_name: str
     description: str = ""
     input_schema: dict[str, Any] = Field(default_factory=dict)
     configured: bool = False
@@ -49,7 +49,7 @@ class McpServerRegistry(BaseModel):
         return [server for server in self.list() if server.enabled]
 
 
-def valhalla_tool_name(server_name: str, remote_name: str) -> str:
+def einheri_tool_name(server_name: str, remote_name: str) -> str:
     clean = "".join(char if char.isalnum() else "_" for char in remote_name.lower())
     clean = "_".join(part for part in clean.split("_") if part)[:64]
     return f"mcp.{server_name}.{clean or 'tool'}"
