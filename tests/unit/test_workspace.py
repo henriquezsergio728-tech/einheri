@@ -5,20 +5,20 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from tests.fixtures.fakes import FakeProvider
-from valhalla_ai.api.schemas import (
+from einheri.api.schemas import (
     ChatResponse,
     CloudInfo,
     RoutingInfo,
     Timing,
     Usage,
 )
-from valhalla_ai.cli import main as cli_main
-from valhalla_ai.config import Settings
-from valhalla_ai.knowledge.service import KnowledgeService
-from valhalla_ai.orchestration.service import OrchestrationError
-from valhalla_ai.storage.knowledge import KnowledgeRepository
-from valhalla_ai.storage.workspace import WorkspaceRepository
+from einheri.cli import main as cli_main
+from einheri.config import Settings
+from einheri.knowledge.service import KnowledgeService
+from einheri.orchestration.service import OrchestrationError
+from einheri.storage.knowledge import KnowledgeRepository
+from einheri.storage.workspace import WorkspaceRepository
+from tests.fixtures.fakes import FakeProvider
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -85,11 +85,11 @@ def test_workspace_storage_resolution_and_run_state(tmp_path):
 
 def test_invocation_cwd_prefers_wrapper_env(monkeypatch, tmp_path):
     external = tmp_path / "external"
-    internal = tmp_path / "Valhalla" / "services" / "ai"
+    internal = tmp_path / "Einheri" / "services" / "ai"
     external.mkdir()
     internal.mkdir(parents=True)
     monkeypatch.chdir(internal)
-    monkeypatch.setenv("VALHALLA_AI_INVOKE_CWD", str(external))
+    monkeypatch.setenv("EINHERI_INVOKE_CWD", str(external))
 
     assert cli_main._invocation_cwd() == external.resolve()
 
@@ -98,7 +98,7 @@ def test_direct_invocation_uses_actual_cwd(monkeypatch, tmp_path):
     cwd = tmp_path / "repo"
     cwd.mkdir()
     monkeypatch.chdir(cwd)
-    monkeypatch.delenv("VALHALLA_AI_INVOKE_CWD", raising=False)
+    monkeypatch.delenv("EINHERI_INVOKE_CWD", raising=False)
 
     assert cli_main._invocation_cwd() == cwd.resolve()
 
@@ -181,7 +181,7 @@ def test_cli_ask_workspace_precedence(monkeypatch, tmp_path):
 
     monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
     monkeypatch.setattr(cli_main, "_service", fake_service)
-    monkeypatch.setenv("VALHALLA_AI_INVOKE_CWD", str(root))
+    monkeypatch.setenv("EINHERI_INVOKE_CWD", str(root))
 
     runner = CliRunner()
     auto = runner.invoke(cli_main.app, ["ask", "question"])
@@ -310,10 +310,10 @@ def test_init_adopts_existing_collection_without_reembedding(monkeypatch, tmp_pa
     repository = KnowledgeRepository(settings.storage.database_path)
     service = KnowledgeService(settings, repository, provider)
     collection = service.create_collection("valhalla")
-    root = tmp_path / "Valhalla"
+    root = tmp_path / "Einheri"
     root.mkdir()
     readme = root / "README.md"
-    readme.write_text("Valhalla prevents cloud cost underestimation.\n", encoding="utf-8")
+    readme.write_text("Einheri prevents cloud cost underestimation.\n", encoding="utf-8")
 
     first = asyncio.run(service.index_path("valhalla", root))
     requests_after_first_index = len(provider.embedding_requests)
@@ -332,7 +332,7 @@ def test_init_adopts_existing_collection_without_reembedding(monkeypatch, tmp_pa
     monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
     monkeypatch.setattr(cli_main, "_new_knowledge_service", fake_new_knowledge_service)
     monkeypatch.setattr(cli_main, "_knowledge_service", fake_knowledge_service)
-    monkeypatch.setenv("VALHALLA_AI_INVOKE_CWD", str(root))
+    monkeypatch.setenv("EINHERI_INVOKE_CWD", str(root))
 
     result = CliRunner().invoke(cli_main.app, ["init", "--name", "valhalla"])
 

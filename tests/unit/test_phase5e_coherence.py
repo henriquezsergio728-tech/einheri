@@ -12,25 +12,25 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from valhalla_ai.config import Settings
-from valhalla_ai.mcp_gateway.configuration import McpConfigurationService
-from valhalla_ai.mcp_server.authorization import McpClientAuthorizationService
-from valhalla_ai.mcp_server.exports import McpServerExportError, McpServerExportService
-from valhalla_ai.mcp_server.models import (
+from einheri.config import Settings
+from einheri.mcp_gateway.configuration import McpConfigurationService
+from einheri.mcp_server.authorization import McpClientAuthorizationService
+from einheri.mcp_server.exports import McpServerExportError, McpServerExportService
+from einheri.mcp_server.models import (
     MCP_EXPORT_BACKEND_NOT_SUPPORTED,
     MCP_EXPORT_RISK_NOT_SUPPORTED,
 )
-from valhalla_ai.storage.database import connect, initialize
-from valhalla_ai.storage.knowledge import KnowledgeRepository
-from valhalla_ai.storage.mcp_server import (
+from einheri.storage.database import connect, initialize
+from einheri.storage.knowledge import KnowledgeRepository
+from einheri.storage.mcp_server import (
     McpServerExportRepository,
     McpServerGrantRepository,
     McpServerPrincipalRepository,
 )
-from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
-from valhalla_ai.storage.workspace import WorkspaceRepository
-from valhalla_ai.tools.executor import ToolExecutor
-from valhalla_ai.tools.models import (
+from einheri.storage.tools import ToolApprovalRepository, ToolExecutionRepository
+from einheri.storage.workspace import WorkspaceRepository
+from einheri.tools.executor import ToolExecutor
+from einheri.tools.models import (
     ApprovalState,
     ToolDefinition,
     ToolExecutionContext,
@@ -39,8 +39,8 @@ from valhalla_ai.tools.models import (
     ToolRisk,
     ToolSpec,
 )
-from valhalla_ai.tools.policy import ToolPolicy
-from valhalla_ai.tools.registry import ToolRegistry
+from einheri.tools.policy import ToolPolicy
+from einheri.tools.registry import ToolRegistry
 
 
 class _Input(BaseModel):
@@ -487,11 +487,11 @@ def test_phase5e_lightweight_imports_have_no_runtime_side_effects(tmp_path, monk
     before = {path.name for path in tmp_path.iterdir()}
     monkeypatch.chdir(tmp_path)
     modules = [
-        "valhalla_ai.config",
-        "valhalla_ai.api.schemas",
-        "valhalla_ai.tools.models",
-        "valhalla_ai.mcp_server.models",
-        "valhalla_ai.providers.base",
+        "einheri.config",
+        "einheri.api.schemas",
+        "einheri.tools.models",
+        "einheri.mcp_server.models",
+        "einheri.providers.base",
     ]
     for name in modules:
         sys.modules.pop(name, None)
@@ -506,7 +506,7 @@ async def test_phase5e_combined_restart_persistence_across_ai_planes(tmp_path):
     settings = Settings(storage={"database_path": database_path})
     workspace_root = tmp_path / "workspace"
     workspace_root.mkdir()
-    (workspace_root / "README.md").write_text("Valhalla restart evidence.\n", encoding="utf-8")
+    (workspace_root / "README.md").write_text("Einheri restart evidence.\n", encoding="utf-8")
 
     knowledge_repo = KnowledgeRepository(database_path)
     collection = knowledge_repo.create_collection("combined")

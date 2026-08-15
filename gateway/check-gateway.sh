@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-URL="${VALHALLA_AI_LITELLM_URL:-http://127.0.0.1:4000}"
+URL="${EINHERI_LITELLM_URL:-http://127.0.0.1:4000}"
 
 check_env() {
   local name="$1"
@@ -23,8 +23,8 @@ else
 fi
 [[ -f "${ROOT_DIR}/litellm.config.yaml" ]] && echo "config: rendered" || echo "config: not rendered"
 check_env OPENAI_API_KEY || failures=$((failures + 1))
-check_env VALHALLA_AI_OPENAI_FAST_MODEL || failures=$((failures + 1))
-check_env VALHALLA_AI_OPENAI_EXPERT_MODEL || failures=$((failures + 1))
+check_env EINHERI_OPENAI_FAST_MODEL || failures=$((failures + 1))
+check_env EINHERI_OPENAI_EXPERT_MODEL || failures=$((failures + 1))
 check_env LITELLM_MASTER_KEY || failures=$((failures + 1))
 
 if [[ -n "${LITELLM_MASTER_KEY:-}" ]]; then

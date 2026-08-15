@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from valhalla_ai.evaluation.retrieval import (
+from einheri.evaluation.retrieval import (
     CASE_RESOURCE,
     classification_counts,
     classify_retrieval_source,
     load_retrieval_cases,
 )
-from valhalla_ai.knowledge.sources import SUPPORTED_SUFFIXES
+from einheri.knowledge.sources import SUPPORTED_SUFFIXES
 
 
 def test_retrieval_eval_cases_load_from_unindexed_resource():

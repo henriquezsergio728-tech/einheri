@@ -5,8 +5,8 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from valhalla_ai.providers.base import CloudAuthFailed, ProviderMalformedResponse
-from valhalla_ai.providers.litellm import _cloud_error_from_status, normalize_chat_response
+from einheri.providers.base import CloudAuthFailed, ProviderMalformedResponse
+from einheri.providers.litellm import _cloud_error_from_status, normalize_chat_response
 
 
 def _body(**updates):

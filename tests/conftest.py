@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from einheri.config import Settings
 from tests.fixtures.fakes import FakeProvider
-from valhalla_ai.config import Settings
 
 
 @pytest.fixture

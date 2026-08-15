@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-OLLAMA_URL="${VALHALLA_AI_OLLAMA_URL:-http://127.0.0.1:11434}"
+OLLAMA_URL="${EINHERI_OLLAMA_URL:-http://127.0.0.1:11434}"
 
 if ! command -v ollama >/dev/null 2>&1; then
   cat >&2 <<'EOF'
@@ -25,7 +25,7 @@ Try:
   sudo systemctl start ollama
   ollama serve
 
-If using a non-default endpoint, export VALHALLA_AI_OLLAMA_URL.
+If using a non-default endpoint, export EINHERI_OLLAMA_URL.
 EOF
   exit 1
 fi

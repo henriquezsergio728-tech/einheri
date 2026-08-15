@@ -3,13 +3,13 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from einheri.api.schemas import Usage
+from einheri.main import create_test_app
+from einheri.providers.base import ProviderChatRequest, ProviderChatResponse, ProviderToolCall
+from einheri.storage.knowledge import KnowledgeRepository
+from einheri.storage.tools import ToolApprovalRepository, ToolExecutionRepository
+from einheri.storage.workspace import WorkspaceRepository
 from tests.fixtures.fakes import FakeCloudProvider, FakeProvider
-from valhalla_ai.api.schemas import Usage
-from valhalla_ai.main import create_test_app
-from valhalla_ai.providers.base import ProviderChatRequest, ProviderChatResponse, ProviderToolCall
-from valhalla_ai.storage.knowledge import KnowledgeRepository
-from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
-from valhalla_ai.storage.workspace import WorkspaceRepository
 
 
 def transport(settings, provider=None) -> httpx.ASGITransport:

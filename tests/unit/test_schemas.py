@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from valhalla_ai.api.schemas import ChatMessage, ChatRequest
+from einheri.api.schemas import ChatMessage, ChatRequest
 
 
 def test_rejects_invalid_role():

@@ -23,29 +23,29 @@ from mcp.client.streamable_http import create_mcp_http_client, streamable_http_c
 from pydantic import BaseModel
 from typer.testing import CliRunner
 
-from tests.fixtures.fakes import FakeProvider
-from valhalla_ai.cli import main as cli_main
-from valhalla_ai.config import Settings
-from valhalla_ai.knowledge.service import KnowledgeService
-from valhalla_ai.mcp_server.auth import build_token_verifier, sign_test_jwt
-from valhalla_ai.mcp_server.authorization import McpClientAuthorizationService
-from valhalla_ai.mcp_server.exports import McpServerExportError, McpServerExportService
-from valhalla_ai.mcp_server.models import (
+from einheri.cli import main as cli_main
+from einheri.config import Settings
+from einheri.knowledge.service import KnowledgeService
+from einheri.mcp_server.auth import build_token_verifier, sign_test_jwt
+from einheri.mcp_server.authorization import McpClientAuthorizationService
+from einheri.mcp_server.exports import McpServerExportError, McpServerExportService
+from einheri.mcp_server.models import (
     MCP_EXPORT_BACKEND_NOT_SUPPORTED,
     MCP_EXPORT_RISK_NOT_SUPPORTED,
 )
-from valhalla_ai.mcp_server.server import McpServerHttpConfigError, validate_http_bind
-from valhalla_ai.storage.knowledge import KnowledgeRepository
-from valhalla_ai.storage.mcp_server import (
+from einheri.mcp_server.server import McpServerHttpConfigError, validate_http_bind
+from einheri.storage.knowledge import KnowledgeRepository
+from einheri.storage.mcp_server import (
     McpServerExportRepository,
     McpServerGrantRepository,
     McpServerPrincipalRepository,
 )
-from valhalla_ai.storage.tools import ToolExecutionRepository
-from valhalla_ai.storage.workspace import WorkspaceRepository
-from valhalla_ai.tools.builtins import build_tool_registry
-from valhalla_ai.tools.models import ToolDefinition, ToolRisk, ToolSpec
-from valhalla_ai.tools.registry import ToolRegistry
+from einheri.storage.tools import ToolExecutionRepository
+from einheri.storage.workspace import WorkspaceRepository
+from einheri.tools.builtins import build_tool_registry
+from einheri.tools.models import ToolDefinition, ToolRisk, ToolSpec
+from einheri.tools.registry import ToolRegistry
+from tests.fixtures.fakes import FakeProvider
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -189,9 +189,9 @@ def _python_command() -> str:
 
 def _stdio_env(settings: Settings) -> dict[str, str]:
     env = os.environ.copy()
-    env["VALHALLA_AI_DATABASE_PATH"] = str(settings.storage.database_path)
+    env["EINHERI_DATABASE_PATH"] = str(settings.storage.database_path)
     env["UV_CACHE_DIR"] = "/tmp/valhalla-uv-cache"
-    env.pop("VALHALLA_AI_MCP_SERVERS_JSON", None)
+    env.pop("EINHERI_MCP_SERVERS_JSON", None)
     env.pop("OPENAI_API_KEY", None)
     return env
 
@@ -236,29 +236,29 @@ def _start_http_server(
     if secret is not None:
         env["MCP_TEST_SECRET"] = secret
     auth = settings.mcp_server_auth
-    env["VALHALLA_AI_MCP_SERVER_AUTH_ENABLED"] = str(auth.enabled).lower()
-    env["VALHALLA_AI_MCP_SERVER_VERIFIER_MODE"] = auth.verifier_mode
+    env["EINHERI_MCP_SERVER_AUTH_ENABLED"] = str(auth.enabled).lower()
+    env["EINHERI_MCP_SERVER_VERIFIER_MODE"] = auth.verifier_mode
     if auth.issuer_url:
-        env["VALHALLA_AI_MCP_SERVER_ISSUER_URL"] = str(auth.issuer_url)
+        env["EINHERI_MCP_SERVER_ISSUER_URL"] = str(auth.issuer_url)
     if auth.resource_url:
-        env["VALHALLA_AI_MCP_SERVER_RESOURCE_URL"] = str(auth.resource_url)
-    env["VALHALLA_AI_MCP_SERVER_REQUIRED_SCOPES"] = ",".join(auth.required_scopes)
+        env["EINHERI_MCP_SERVER_RESOURCE_URL"] = str(auth.resource_url)
+    env["EINHERI_MCP_SERVER_REQUIRED_SCOPES"] = ",".join(auth.required_scopes)
     if auth.jwt_hs256_secret_env:
-        env["VALHALLA_AI_MCP_SERVER_JWT_HS256_SECRET_ENV"] = auth.jwt_hs256_secret_env
+        env["EINHERI_MCP_SERVER_JWT_HS256_SECRET_ENV"] = auth.jwt_hs256_secret_env
     if auth.jwks_url:
-        env["VALHALLA_AI_MCP_SERVER_JWKS_URL"] = str(auth.jwks_url)
-    env["VALHALLA_AI_MCP_SERVER_JWKS_ALGORITHMS"] = ",".join(auth.jwks_algorithms)
-    env["VALHALLA_AI_MCP_SERVER_JWKS_CACHE_TTL_SECONDS"] = str(auth.jwks_cache_ttl_seconds)
-    env["VALHALLA_AI_MCP_SERVER_JWKS_TIMEOUT_SECONDS"] = str(auth.jwks_timeout_seconds)
-    env["VALHALLA_AI_MCP_SERVER_ALLOWED_ORIGINS"] = ",".join(auth.allowed_origins)
-    env["VALHALLA_AI_MCP_SERVER_ALLOWED_HOSTS"] = ",".join(auth.allowed_hosts)
-    env["VALHALLA_AI_MCP_SERVER_MAX_BODY_BYTES"] = str(auth.max_request_body_bytes)
-    env["VALHALLA_AI_MCP_SERVER_MAX_CONCURRENT_TOOL_CALLS"] = str(auth.max_concurrent_tool_calls)
+        env["EINHERI_MCP_SERVER_JWKS_URL"] = str(auth.jwks_url)
+    env["EINHERI_MCP_SERVER_JWKS_ALGORITHMS"] = ",".join(auth.jwks_algorithms)
+    env["EINHERI_MCP_SERVER_JWKS_CACHE_TTL_SECONDS"] = str(auth.jwks_cache_ttl_seconds)
+    env["EINHERI_MCP_SERVER_JWKS_TIMEOUT_SECONDS"] = str(auth.jwks_timeout_seconds)
+    env["EINHERI_MCP_SERVER_ALLOWED_ORIGINS"] = ",".join(auth.allowed_origins)
+    env["EINHERI_MCP_SERVER_ALLOWED_HOSTS"] = ",".join(auth.allowed_hosts)
+    env["EINHERI_MCP_SERVER_MAX_BODY_BYTES"] = str(auth.max_request_body_bytes)
+    env["EINHERI_MCP_SERVER_MAX_CONCURRENT_TOOL_CALLS"] = str(auth.max_concurrent_tool_calls)
     process = subprocess.Popen(
         [
             sys.executable,
             "-m",
-            "valhalla_ai.cli.main",
+            "einheri.cli.main",
             "mcp-server",
             "serve-http",
             "--workspace",
@@ -530,7 +530,7 @@ async def test_mcp_server_stdio_lists_and_calls_exported_tool(tmp_path):
         command=_python_command(),
         args=[
             "-m",
-            "valhalla_ai.cli.main",
+            "einheri.cli.main",
             "mcp-server",
             "serve",
             "--workspace",
@@ -565,7 +565,7 @@ async def test_mcp_server_workspace_read_stays_inside_bound_workspace(tmp_path):
         command=sys.executable,
         args=[
             "-m",
-            "valhalla_ai.cli.main",
+            "einheri.cli.main",
             "mcp-server",
             "serve",
             "--workspace",
@@ -1056,7 +1056,7 @@ async def test_mcp_server_stdio_and_http_parity(tmp_path):
         command=sys.executable,
         args=[
             "-m",
-            "valhalla_ai.cli.main",
+            "einheri.cli.main",
             "mcp-server",
             "serve",
             "--workspace",

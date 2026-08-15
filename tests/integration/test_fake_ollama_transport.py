@@ -3,9 +3,9 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from valhalla_ai.api.schemas import ChatMessage
-from valhalla_ai.providers.base import ProviderChatRequest
-from valhalla_ai.providers.ollama import OllamaProvider
+from einheri.api.schemas import ChatMessage
+from einheri.providers.base import ProviderChatRequest
+from einheri.providers.ollama import OllamaProvider
 
 
 @pytest.mark.asyncio

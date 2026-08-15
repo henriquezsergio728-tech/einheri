@@ -1,0 +1,68 @@
+[
+  {
+    "id": "Q1",
+    "query": "How does Einheri prevent cloud cost underestimation?",
+    "families": [
+      "./README.md",
+      "storage/repository.py",
+      "orchestration/service.py",
+      "test_budget.py"
+    ]
+  },
+  {
+    "id": "Q2",
+    "query": "How does Einheri prevent local knowledge from being sent to cloud without permission?",
+    "families": [
+      "test_grounded_chat.py",
+      "allow_knowledge_cloud",
+      "orchestration/service.py",
+      "KNOWLEDGE_CLOUD_NOT_ALLOWED",
+      "./README.md"
+    ]
+  },
+  {
+    "id": "Q3",
+    "query": "How does workspace resolution determine the current project?",
+    "families": [
+      "storage/workspace.py",
+      "cli/main.py",
+      "test_workspace.py",
+      "workspace"
+    ]
+  },
+  {
+    "id": "Q4",
+    "query": "How does Einheri track interrupted workspace indexing?",
+    "families": [
+      "storage/workspace.py",
+      "mark_stale_running_interrupted",
+      "test_workspace.py",
+      "cli/main.py",
+      "./README.md"
+    ]
+  },
+  {
+    "id": "Q5",
+    "query": "How does Einheri avoid re-embedding unchanged workspace files?",
+    "families": [
+      "source hash",
+      "content_hash",
+      "unchanged",
+      "embedding_batches",
+      "test_workspace.py",
+      "knowledge/service.py"
+    ]
+  },
+  {
+    "id": "Q6",
+    "query": "How does the global val launcher preserve the caller working directory?",
+    "families": [
+      "VALHALLA_CALLER_CWD",
+      "cli install",
+      "val",
+      "test_global_cli",
+      "README.md"
+    ]
+  }
+]
+

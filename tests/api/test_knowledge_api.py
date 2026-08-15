@@ -5,9 +5,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+from einheri.config import Settings
+from einheri.main import create_test_app
 from tests.fixtures.fakes import FakeProvider
-from valhalla_ai.config import Settings
-from valhalla_ai.main import create_test_app
 
 
 def _app(tmp_path: Path, provider: FakeProvider | None = None):
@@ -23,7 +23,7 @@ async def test_knowledge_api_collection_index_status_search_delete(tmp_path):
     docs = tmp_path / "docs"
     docs.mkdir()
     (docs / "architecture.md").write_text(
-        "Valhalla AI uses direct Ollama access for local model inference.\n",
+        "Einheri uses direct Ollama access for local model inference.\n",
         encoding="utf-8",
     )
     app = _app(tmp_path)

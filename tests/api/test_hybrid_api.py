@@ -6,9 +6,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+from einheri.config import Settings
+from einheri.main import create_test_app
 from tests.fixtures.fakes import FakeCloudProvider, FakeProvider
-from valhalla_ai.config import Settings
-from valhalla_ai.main import create_test_app
 
 
 def hybrid_settings(

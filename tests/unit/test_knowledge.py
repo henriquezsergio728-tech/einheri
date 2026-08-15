@@ -6,21 +6,21 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.fakes import FakeProvider
-from valhalla_ai.config import Settings
-from valhalla_ai.knowledge.chunking import chunk_text, sha256_text
-from valhalla_ai.knowledge.models import SearchResult
-from valhalla_ai.knowledge.service import KnowledgeService
-from valhalla_ai.knowledge.sources import (
+from einheri.config import Settings
+from einheri.knowledge.chunking import chunk_text, sha256_text
+from einheri.knowledge.models import SearchResult
+from einheri.knowledge.service import KnowledgeService
+from einheri.knowledge.sources import (
     SUPPORTED_NAMES,
     SUPPORTED_SUFFIXES,
     SourceSecurityError,
     discover_documents,
 )
-from valhalla_ai.orchestration.service import OrchestrationError
-from valhalla_ai.storage.database import connect, initialize
-from valhalla_ai.storage.knowledge import KnowledgeRepository
-from valhalla_ai.storage.repository import BudgetRepository, TelemetryRepository
+from einheri.orchestration.service import OrchestrationError
+from einheri.storage.database import connect, initialize
+from einheri.storage.knowledge import KnowledgeRepository
+from einheri.storage.repository import BudgetRepository, TelemetryRepository
+from tests.fixtures.fakes import FakeProvider
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -33,7 +33,7 @@ def _settings(tmp_path: Path) -> Settings:
 def test_source_path_security_and_filters(tmp_path):
     root = tmp_path / "docs"
     root.mkdir()
-    (root / "keep.md").write_text("Valhalla local Ollama inference.\n", encoding="utf-8")
+    (root / "keep.md").write_text("Einheri local Ollama inference.\n", encoding="utf-8")
     (root / ".env").write_text("API_KEY=synthetic-secret-value\n", encoding="utf-8")
     (root / "blob.txt").write_bytes(b"hello\x00world")
     (root / "node_modules").mkdir()
@@ -117,13 +117,13 @@ async def test_indexing_idempotent_changed_and_deleted_sources(tmp_path):
     docs.mkdir()
     alpha = docs / "alpha.md"
     beta = docs / "beta.md"
-    alpha.write_text("Valhalla uses Ollama for local inference.\n", encoding="utf-8")
+    alpha.write_text("Einheri uses Ollama for local inference.\n", encoding="utf-8")
     beta.write_text("Cloud budget spending uses conservative ceilings.\n", encoding="utf-8")
 
     first = await service.index_path("phase3", docs)
     second = await service.index_path("phase3", docs)
     requests_after_second = len(provider.embedding_requests)
-    alpha.write_text("Valhalla uses direct Ollama access for local inference.\n", encoding="utf-8")
+    alpha.write_text("Einheri uses direct Ollama access for local inference.\n", encoding="utf-8")
     beta.unlink()
     third = await service.index_path("phase3", docs)
 
@@ -478,8 +478,8 @@ async def test_embedding_dimension_mismatch_fails_clearly(tmp_path):
 
 @pytest.mark.asyncio
 async def test_knowledge_never_invokes_cloud_provider_or_stores_secret_text(tmp_path):
+    from einheri.main import create_test_app
     from tests.fixtures.fakes import FakeCloudProvider
-    from valhalla_ai.main import create_test_app
 
     settings = _settings(tmp_path)
     cloud = FakeCloudProvider()

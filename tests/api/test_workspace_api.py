@@ -5,9 +5,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+from einheri.config import Settings
+from einheri.main import create_test_app
 from tests.fixtures.fakes import FakeProvider
-from valhalla_ai.config import Settings
-from valhalla_ai.main import create_test_app
 
 
 def _app(tmp_path: Path):
@@ -22,7 +22,7 @@ def _app(tmp_path: Path):
 async def test_workspace_api_explicit_crud_and_index(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    (root / "README.md").write_text("Valhalla workspace local knowledge.\n", encoding="utf-8")
+    (root / "README.md").write_text("Einheri workspace local knowledge.\n", encoding="utf-8")
     app = _app(tmp_path)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),

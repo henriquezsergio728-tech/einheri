@@ -1,1 +1,1 @@
-"""Test package for Valhalla AI."""
+"""Test package for Einheri."""

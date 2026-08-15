@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from valhalla_ai.api.schemas import ChatMessage
-from valhalla_ai.privacy import scan_and_redact
+from einheri.api.schemas import ChatMessage
+from einheri.privacy import scan_and_redact
 
 
 def test_api_key_redaction():

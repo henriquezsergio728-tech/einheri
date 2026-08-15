@@ -1,11 +1,11 @@
 model_list:
   - model_name: cloud-fast
     litellm_params:
-      model: os.environ/VALHALLA_AI_OPENAI_FAST_MODEL
+      model: os.environ/EINHERI_OPENAI_FAST_MODEL
       api_key: os.environ/OPENAI_API_KEY
   - model_name: cloud-expert
     litellm_params:
-      model: os.environ/VALHALLA_AI_OPENAI_EXPERT_MODEL
+      model: os.environ/EINHERI_OPENAI_EXPERT_MODEL
       api_key: os.environ/OPENAI_API_KEY
 
 litellm_settings:

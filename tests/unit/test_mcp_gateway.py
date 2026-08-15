@@ -7,26 +7,26 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.fakes import FakeProvider
-from valhalla_ai.api.schemas import ChatMessage, ChatRequest, Usage
-from valhalla_ai.config import Settings
-from valhalla_ai.knowledge.service import KnowledgeService
-from valhalla_ai.mcp_gateway.client import LocalStdioMcpClient, McpClientError, _minimal_env
-from valhalla_ai.mcp_gateway.configuration import (
+from einheri.api.schemas import ChatMessage, ChatRequest, Usage
+from einheri.config import Settings
+from einheri.knowledge.service import KnowledgeService
+from einheri.mcp_gateway.client import LocalStdioMcpClient, McpClientError, _minimal_env
+from einheri.mcp_gateway.configuration import (
     McpConfigurationError,
     McpConfigurationService,
 )
-from valhalla_ai.mcp_gateway.tools import import_mcp_tools
-from valhalla_ai.orchestration.service import OrchestrationService
-from valhalla_ai.providers.base import ProviderChatRequest, ProviderChatResponse, ProviderToolCall
-from valhalla_ai.storage.knowledge import KnowledgeRepository
-from valhalla_ai.storage.repository import TelemetryRepository
-from valhalla_ai.storage.tools import ToolExecutionRepository
-from valhalla_ai.storage.workspace import WorkspaceRepository
-from valhalla_ai.tools.builtins import build_tool_registry
-from valhalla_ai.tools.executor import ToolExecutor
-from valhalla_ai.tools.models import ToolExecutionContext, ToolInvocation
-from valhalla_ai.tools.policy import ToolPolicy
+from einheri.mcp_gateway.tools import import_mcp_tools
+from einheri.orchestration.service import OrchestrationService
+from einheri.providers.base import ProviderChatRequest, ProviderChatResponse, ProviderToolCall
+from einheri.storage.knowledge import KnowledgeRepository
+from einheri.storage.repository import TelemetryRepository
+from einheri.storage.tools import ToolExecutionRepository
+from einheri.storage.workspace import WorkspaceRepository
+from einheri.tools.builtins import build_tool_registry
+from einheri.tools.executor import ToolExecutor
+from einheri.tools.models import ToolExecutionContext, ToolInvocation
+from einheri.tools.policy import ToolPolicy
+from tests.fixtures.fakes import FakeProvider
 
 
 def _server_script() -> Path:
@@ -288,7 +288,7 @@ async def test_persistent_mcp_missing_tool_and_secret_env_ref(tmp_path, monkeypa
 
 def test_persistent_mcp_env_override_refuses_mutation(tmp_path, monkeypatch):
     settings = _persistent_settings(tmp_path)
-    monkeypatch.setenv("VALHALLA_AI_MCP_SERVERS_JSON", "[]")
+    monkeypatch.setenv("EINHERI_MCP_SERVERS_JSON", "[]")
     service = McpConfigurationService(settings)
 
     assert service.config_source == "environment_override"
@@ -325,7 +325,7 @@ async def test_mcp_discovery_allowlist_and_malicious_description(tmp_path):
 
 @pytest.mark.asyncio
 async def test_mcp_direct_execution_uses_valhalla_executor_and_audit(tmp_path, monkeypatch):
-    monkeypatch.setenv("VALHALLA_AI_MCP_SERVERS_JSON", "test-override")
+    monkeypatch.setenv("EINHERI_MCP_SERVERS_JSON", "test-override")
     settings = _settings(tmp_path)
     provider = FakeProvider()
     executor = await _executor(settings, provider)
@@ -455,7 +455,7 @@ class McpCallingProvider(FakeProvider):
 
 @pytest.mark.asyncio
 async def test_model_driven_mcp_round_trip_with_fake_provider(tmp_path, monkeypatch):
-    monkeypatch.setenv("VALHALLA_AI_MCP_SERVERS_JSON", "test-override")
+    monkeypatch.setenv("EINHERI_MCP_SERVERS_JSON", "test-override")
     settings = _settings(tmp_path)
     provider = McpCallingProvider()
     knowledge = KnowledgeService(

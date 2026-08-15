@@ -1,7 +1,7 @@
 [project]
-name = "valhalla-ai"
+name = "einheri"
 version = "0.1.0"
-description = "Local-first Valhalla AI Mesh Phase 1 orchestration service"
+description = "Local-first Einheri Phase 1 orchestration service"
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115.0",
@@ -22,14 +22,14 @@ dev = [
 ]
 
 [project.scripts]
-val-ai = "valhalla_ai.cli.main:app"
+ein = "einheri.cli.main:app"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/valhalla_ai"]
+packages = ["src/einheri"]
 
 [tool.pytest.ini_options]
 addopts = "-ra"

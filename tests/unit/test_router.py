@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from valhalla_ai.orchestration.router import DeterministicRouter, UnknownModelAlias
+from einheri.orchestration.router import DeterministicRouter, UnknownModelAlias
 
 
 def test_routes_short_definition_to_4b(settings):

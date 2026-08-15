@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE_URL="${VALHALLA_AI_BASE_URL:-http://127.0.0.1:${VALHALLA_AI_PORT:-8090}}"
+BASE_URL="${EINHERI_BASE_URL:-http://127.0.0.1:${EINHERI_PORT:-8090}}"
 
 curl_json() {
   curl --fail --silent --show-error \

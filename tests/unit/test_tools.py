@@ -9,24 +9,23 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from tests.fixtures.fakes import FakeProvider
-from valhalla_ai.api.schemas import ChatMessage, ChatRequest, Usage
-from valhalla_ai.capabilities import CapabilityService
-from valhalla_ai.config import Settings
-from valhalla_ai.knowledge.service import KnowledgeService
-from valhalla_ai.orchestration.service import OrchestrationService
-from valhalla_ai.providers.base import (
+from einheri.api.schemas import ChatMessage, ChatRequest, Usage
+from einheri.capabilities import CapabilityService
+from einheri.config import Settings
+from einheri.knowledge.service import KnowledgeService
+from einheri.orchestration.service import OrchestrationService
+from einheri.providers.base import (
     ProviderChatRequest,
     ProviderChatResponse,
     ProviderToolCall,
 )
-from valhalla_ai.storage.knowledge import KnowledgeRepository
-from valhalla_ai.storage.repository import TelemetryRepository
-from valhalla_ai.storage.tools import ToolApprovalRepository, ToolExecutionRepository
-from valhalla_ai.storage.workspace import WorkspaceRepository
-from valhalla_ai.tools.builtins import build_tool_registry
-from valhalla_ai.tools.executor import ToolExecutor
-from valhalla_ai.tools.models import (
+from einheri.storage.knowledge import KnowledgeRepository
+from einheri.storage.repository import TelemetryRepository
+from einheri.storage.tools import ToolApprovalRepository, ToolExecutionRepository
+from einheri.storage.workspace import WorkspaceRepository
+from einheri.tools.builtins import build_tool_registry
+from einheri.tools.executor import ToolExecutor
+from einheri.tools.models import (
     ApprovalState,
     ToolDefinition,
     ToolExecutionContext,
@@ -36,8 +35,9 @@ from valhalla_ai.tools.models import (
     ToolRisk,
     ToolSpec,
 )
-from valhalla_ai.tools.policy import ToolPolicy
-from valhalla_ai.tools.registry import ToolRegistry, ToolRegistryError
+from einheri.tools.policy import ToolPolicy
+from einheri.tools.registry import ToolRegistry, ToolRegistryError
+from tests.fixtures.fakes import FakeProvider
 
 
 class EchoInput(BaseModel):

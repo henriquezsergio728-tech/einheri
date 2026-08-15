@@ -13,14 +13,14 @@ require_env() {
 }
 
 require_env OPENAI_API_KEY
-require_env VALHALLA_AI_OPENAI_FAST_MODEL
-require_env VALHALLA_AI_OPENAI_EXPERT_MODEL
+require_env EINHERI_OPENAI_FAST_MODEL
+require_env EINHERI_OPENAI_EXPERT_MODEL
 require_env LITELLM_MASTER_KEY
 
 python "${ROOT_DIR}/render-config.py" >/dev/null
-export DEBUG="${VALHALLA_AI_LITELLM_DEBUG:-false}"
+export DEBUG="${EINHERI_LITELLM_DEBUG:-false}"
 
 exec uv run --with 'litellm[proxy]' --with 'fastapi<0.121' litellm \
   --config "${CONFIG_FILE}" \
-  --host "${VALHALLA_AI_LITELLM_HOST:-127.0.0.1}" \
-  --port "${VALHALLA_AI_LITELLM_PORT:-4000}"
+  --host "${EINHERI_LITELLM_HOST:-127.0.0.1}" \
+  --port "${EINHERI_LITELLM_PORT:-4000}"

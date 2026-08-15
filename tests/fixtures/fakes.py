@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from valhalla_ai.api.schemas import Usage
-from valhalla_ai.providers.base import (
+from einheri.api.schemas import Usage
+from einheri.providers.base import (
     CloudProviderError,
     ProviderChatRequest,
     ProviderChatResponse,

@@ -7,8 +7,8 @@ from decimal import Decimal
 
 import pytest
 
-from valhalla_ai.storage.database import initialize
-from valhalla_ai.storage.repository import BudgetExceeded, BudgetRepository, TelemetryRepository
+from einheri.storage.database import initialize
+from einheri.storage.repository import BudgetExceeded, BudgetRepository, TelemetryRepository
 
 
 def test_phase_1_database_migration_preserves_history(tmp_path):

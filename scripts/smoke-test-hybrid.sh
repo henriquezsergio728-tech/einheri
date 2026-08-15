@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE_URL="${VALHALLA_AI_BASE_URL:-http://127.0.0.1:8090}"
+BASE_URL="${EINHERI_BASE_URL:-http://127.0.0.1:8090}"
 
 need_jq() {
   if ! command -v jq >/dev/null 2>&1; then
@@ -38,10 +38,10 @@ post_json "/v1/chat" \
   | jq '{request_id, provider, model_alias, cloud}'
 
 echo "budget"
-uv run val-ai budget --json | jq .
+uv run ein budget --json | jq .
 
-if [[ "${VALHALLA_AI_RUN_PAID_TESTS:-}" != "1" ]]; then
-  echo "paid cloud request skipped; set VALHALLA_AI_RUN_PAID_TESTS=1 to opt in"
+if [[ "${EINHERI_RUN_PAID_TESTS:-}" != "1" ]]; then
+  echo "paid cloud request skipped; set EINHERI_RUN_PAID_TESTS=1 to opt in"
   exit 0
 fi
 

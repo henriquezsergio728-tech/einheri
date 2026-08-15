@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from valhalla_ai.config import OfflinePolicyViolation, Settings, load_settings
+from einheri.config import OfflinePolicyViolation, Settings, load_settings
 
 
 def test_environment_overrides(tmp_path):
@@ -14,21 +14,21 @@ def test_environment_overrides(tmp_path):
     settings = load_settings(
         config,
         {
-            "VALHALLA_AI_OLLAMA_URL": "http://localhost:11434",
-            "VALHALLA_AI_LIGHT_MODEL": "qwen3:4b-test",
-            "VALHALLA_AI_GENERAL_MODEL": "qwen3:8b-test",
-            "VALHALLA_AI_EMBED_MODEL": "qwen3-embedding:test",
-            "VALHALLA_AI_DATABASE_PATH": str(tmp_path / "custom.db"),
-            "VALHALLA_AI_REQUEST_TIMEOUT": "12",
-            "VALHALLA_AI_LOCAL_FAST_GROUNDED_NUM_CTX": "8192",
-            "VALHALLA_AI_CLOUD_FAST_INPUT_USD_PER_1M_CEILING": "1.50",
-            "VALHALLA_AI_CLOUD_FAST_OUTPUT_USD_PER_1M_CEILING": "3.25",
-            "VALHALLA_AI_CLOUD_FAST_MAX_OUTPUT_TOKENS": "256",
-            "VALHALLA_AI_CLOUD_COST_SAFETY_MULTIPLIER": "1.10",
-            "VALHALLA_AI_TRUST_LITELLM_REPORTED_COST": "true",
-            "VALHALLA_AI_KNOWLEDGE_CHUNK_CHARS": "900",
-            "VALHALLA_AI_KNOWLEDGE_CHUNK_OVERLAP": "90",
-            "VALHALLA_AI_KNOWLEDGE_MAX_CHUNKS_PER_SOURCE": "2",
+            "EINHERI_OLLAMA_URL": "http://localhost:11434",
+            "EINHERI_LIGHT_MODEL": "qwen3:4b-test",
+            "EINHERI_GENERAL_MODEL": "qwen3:8b-test",
+            "EINHERI_EMBED_MODEL": "qwen3-embedding:test",
+            "EINHERI_DATABASE_PATH": str(tmp_path / "custom.db"),
+            "EINHERI_REQUEST_TIMEOUT": "12",
+            "EINHERI_LOCAL_FAST_GROUNDED_NUM_CTX": "8192",
+            "EINHERI_CLOUD_FAST_INPUT_USD_PER_1M_CEILING": "1.50",
+            "EINHERI_CLOUD_FAST_OUTPUT_USD_PER_1M_CEILING": "3.25",
+            "EINHERI_CLOUD_FAST_MAX_OUTPUT_TOKENS": "256",
+            "EINHERI_CLOUD_COST_SAFETY_MULTIPLIER": "1.10",
+            "EINHERI_TRUST_LITELLM_REPORTED_COST": "true",
+            "EINHERI_KNOWLEDGE_CHUNK_CHARS": "900",
+            "EINHERI_KNOWLEDGE_CHUNK_OVERLAP": "90",
+            "EINHERI_KNOWLEDGE_MAX_CHUNKS_PER_SOURCE": "2",
         },
     )
     assert settings.models.lightweight == "qwen3:4b-test"

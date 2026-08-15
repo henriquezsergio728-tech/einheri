@@ -5,15 +5,15 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from valhalla_ai.api.schemas import ModelInfo, ModelsResponse
-from valhalla_ai.capabilities import CapabilityItem, CapabilityReport
-from valhalla_ai.cli import main as cli_main
-from valhalla_ai.config import Settings
-from valhalla_ai.knowledge.models import Collection
-from valhalla_ai.storage.knowledge import KnowledgeRepository
-from valhalla_ai.storage.tools import ToolApprovalRepository
-from valhalla_ai.storage.workspace import WorkspaceRepository
-from valhalla_ai.tools.models import ToolRisk, ToolSpec
+from einheri.api.schemas import ModelInfo, ModelsResponse
+from einheri.capabilities import CapabilityItem, CapabilityReport
+from einheri.cli import main as cli_main
+from einheri.config import Settings
+from einheri.knowledge.models import Collection
+from einheri.storage.knowledge import KnowledgeRepository
+from einheri.storage.tools import ToolApprovalRepository
+from einheri.storage.workspace import WorkspaceRepository
+from einheri.tools.models import ToolRisk, ToolSpec
 
 
 class CliFakeService:
@@ -175,7 +175,7 @@ def test_cli_capabilities_human_and_json(monkeypatch):
                     details={"model": "qwen3:4b-instruct"},
                 )
             ],
-            commands=["val ai doctor"],
+            commands=["ein doctor"],
         )
 
     monkeypatch.setattr(cli_main, "_capability_report", fake_report)
@@ -229,7 +229,7 @@ def test_cli_inspect_workspace(monkeypatch, tmp_path):
     )
 
     monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
-    monkeypatch.setenv("VALHALLA_AI_INVOKE_CWD", str(root))
+    monkeypatch.setenv("EINHERI_INVOKE_CWD", str(root))
     result = CliRunner().invoke(cli_main.app, ["inspect", "workspace"])
 
     assert result.exit_code == 0
@@ -269,7 +269,7 @@ def test_cli_git_commands(monkeypatch, tmp_path):
     )
 
     monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
-    monkeypatch.setenv("VALHALLA_AI_INVOKE_CWD", str(root))
+    monkeypatch.setenv("EINHERI_INVOKE_CWD", str(root))
 
     status = CliRunner().invoke(cli_main.app, ["git", "status"])
     diff = CliRunner().invoke(cli_main.app, ["git", "diff", "--stat"])
@@ -286,7 +286,7 @@ def test_cli_git_commands(monkeypatch, tmp_path):
 def test_cli_mcp_operator_commands(monkeypatch, tmp_path):
     settings = _mcp_settings(tmp_path)
     monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
-    monkeypatch.setenv("VALHALLA_AI_MCP_SERVERS_JSON", "test-override")
+    monkeypatch.setenv("EINHERI_MCP_SERVERS_JSON", "test-override")
 
     listed = CliRunner().invoke(cli_main.app, ["mcp", "list"])
     inspected = CliRunner().invoke(cli_main.app, ["mcp", "inspect", "demo"])
@@ -314,7 +314,7 @@ def test_cli_mcp_persistent_lifecycle(monkeypatch, tmp_path):
     project_root = Path(__file__).resolve().parents[2]
     runner = CliRunner()
     monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
-    monkeypatch.delenv("VALHALLA_AI_MCP_SERVERS_JSON", raising=False)
+    monkeypatch.delenv("EINHERI_MCP_SERVERS_JSON", raising=False)
 
     added = runner.invoke(
         cli_main.app,

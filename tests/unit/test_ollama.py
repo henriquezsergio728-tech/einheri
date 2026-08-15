@@ -5,8 +5,8 @@ import json
 import httpx
 import pytest
 
-from valhalla_ai.api.schemas import ChatMessage
-from valhalla_ai.providers.base import (
+from einheri.api.schemas import ChatMessage
+from einheri.providers.base import (
     ProviderChatRequest,
     ProviderEmbeddingRequest,
     ProviderEmptyResponse,
@@ -14,7 +14,7 @@ from valhalla_ai.providers.base import (
     ProviderReasoningOutputLeak,
     ProviderUnavailable,
 )
-from valhalla_ai.providers.ollama import (
+from einheri.providers.ollama import (
     OllamaProvider,
     normalize_chat_response,
     normalize_embed_response,

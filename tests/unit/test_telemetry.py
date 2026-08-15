@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from valhalla_ai.storage.repository import TelemetryRepository
-from valhalla_ai.telemetry.models import TelemetryRecord
+from einheri.storage.repository import TelemetryRepository
+from einheri.telemetry.models import TelemetryRecord
 
 
 def test_telemetry_persists_without_content_by_default(tmp_path):
