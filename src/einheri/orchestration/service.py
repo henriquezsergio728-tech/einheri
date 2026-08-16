@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -20,6 +22,7 @@ from einheri.api.schemas import (
     ModelsResponse,
     RoutingInfo,
     Timing,
+    ToolEvidence,
     ToolExecutionInfo,
     ToolInfo,
 )
@@ -100,6 +103,36 @@ def _compact_tool_content(result: ToolResult) -> dict:
     return result.content
 
 
+def _tool_result_value_tokens(result: ToolResult) -> list[str]:
+    encoded = json.dumps(_compact_tool_content(result), sort_keys=True, default=str)
+    tokens: list[str] = []
+    if result.tool_name.startswith("mcp.") and result.status.value == "succeeded":
+        for token in encoded.replace('"', " ").replace(":", " ").replace(",", " ").split():
+            if token.strip("-").isdigit():
+                tokens.append(token)
+    for key in ("result", "value", "answer"):
+        value = result.content.get(key)
+        if isinstance(value, (str, int, float, bool)):
+            tokens.append(str(value))
+    return [token for token in dict.fromkeys(tokens) if token]
+
+
+def _apply_synthesis_obligations(content: str, results: list[ToolResult]) -> str:
+    missing: list[str] = []
+    for result in results:
+        if result.status.value != "succeeded":
+            if result.error_code and result.error_code not in content:
+                missing.append(f"{result.tool_name}: {result.error_code}")
+            continue
+        for token in _tool_result_value_tokens(result):
+            if token not in content:
+                missing.append(f"{result.tool_name}: {token}")
+    if not missing:
+        return content
+    suffix = "\n\nTool result preserved: " + "; ".join(missing)
+    return f"{content.rstrip()}{suffix}"
+
+
 def _elapsed_ms(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
 
@@ -133,6 +166,12 @@ class OrchestrationService:
         self.tool_executor = tool_executor
         self.approval_handler = approval_handler
         self._budget_blocked_aliases: set[str] = set()
+        self._model_semaphore = asyncio.BoundedSemaphore(
+            settings.operations.max_concurrent_model_requests
+        )
+        self._active_model_requests = 0
+        self._requests_total = 0
+        self._backpressure_rejections_total = 0
 
     async def route_prompt(
         self,
@@ -194,7 +233,61 @@ class OrchestrationService:
             models=models,
         )
 
+    @property
+    def active_model_requests(self) -> int:
+        return self._active_model_requests
+
+    @asynccontextmanager
+    async def _model_capacity(self):
+        try:
+            await asyncio.wait_for(
+                self._model_semaphore.acquire(),
+                timeout=self.settings.operations.model_backpressure_timeout_seconds,
+            )
+        except TimeoutError as exc:
+            self._backpressure_rejections_total += 1
+            raise OrchestrationError(
+                "BACKPRESSURE",
+                "Local model generation capacity is exhausted.",
+                {
+                    "limit": self.settings.operations.max_concurrent_model_requests,
+                    "active": self._active_model_requests,
+                    "retry": "try again after the active request completes",
+                },
+            ) from exc
+        self._active_model_requests += 1
+        try:
+            yield
+        finally:
+            self._active_model_requests -= 1
+            self._model_semaphore.release()
+
+    def metrics_snapshot(self) -> dict[str, int]:
+        return {
+            "requests_total": self._requests_total,
+            "requests_in_flight": self._active_model_requests,
+            "model_concurrency_limit": self.settings.operations.max_concurrent_model_requests,
+            "backpressure_rejections_total": self._backpressure_rejections_total,
+        }
+
+    async def _provider_chat_with_capacity(
+        self,
+        request: ProviderChatRequest,
+    ) -> ProviderChatResponse:
+        async with self._model_capacity():
+            return await self.provider.chat(request)
+
+    async def _provider_stream_with_capacity(
+        self,
+        stream_method,
+        request: ProviderChatRequest,
+    ):
+        async with self._model_capacity():
+            async for event in stream_method(request):
+                yield event
+
     async def chat(self, request: ChatRequest, request_id: str) -> ChatResponse:
+        self._requests_total += 1
         started = time.perf_counter()
         prompt = "\n".join(message.content for message in request.messages)
         self._validate_limits(request, prompt)
@@ -287,6 +380,7 @@ class OrchestrationService:
         request: ChatRequest,
         request_id: str,
     ) -> AsyncIterator[dict[str, object]]:
+        self._requests_total += 1
         started = time.perf_counter()
         prompt = "\n".join(message.content for message in request.messages)
         self._validate_limits(request, prompt)
@@ -313,7 +407,12 @@ class OrchestrationService:
                 sequence=1,
                 knowledge_context=knowledge_context,
             )
-            yield {"event": "response.started", "request_id": request_id}
+            yield {
+                "event": "response.started",
+                "request_id": request_id,
+                "model_alias": response.model_alias,
+                "model": response.model,
+            }
             for call in response.tools.calls:
                 yield {
                     "event": "tool.completed",
@@ -653,6 +752,41 @@ class OrchestrationService:
             and (not spec.workspace_required or workspace is not None)
         ]
 
+    def _available_tool_names(self, request: ChatRequest) -> set[str]:
+        specs = self._provider_tool_specs(request) or []
+        return {
+            item["function"]["name"]
+            for item in specs
+            if isinstance(item.get("function"), dict)
+            and isinstance(item["function"].get("name"), str)
+        }
+
+    def _required_host_tool_calls(
+        self,
+        request: ChatRequest,
+        existing_calls: list[ProviderToolCall],
+    ) -> list[ProviderToolCall]:
+        if not request.tools_enabled or self.tool_executor is None:
+            return []
+        prompt = self._latest_user_query(request).lower()
+        existing = {call.name for call in existing_calls}
+        available = self._available_tool_names(request)
+        required: list[ProviderToolCall] = []
+        wants_git_state = (
+            ("current" in prompt or "live" in prompt or "dirty" in prompt)
+            and ("git" in prompt or "repository" in prompt or "workspace" in prompt)
+            and any(word in prompt for word in ("status", "state", "clean", "dirty"))
+        )
+        if wants_git_state and "git.status" in available and "git.status" not in existing:
+            required.append(
+                ProviderToolCall(
+                    tool_call_id=f"host-required-{len(existing_calls) + 1}",
+                    name="git.status",
+                    arguments={},
+                )
+            )
+        return required
+
     def _messages_with_tool_boundary(
         self,
         messages: list[ChatMessage],
@@ -782,6 +916,17 @@ class OrchestrationService:
                 )
                 for result in results
             ],
+            evidence=[
+                ToolEvidence(
+                    tool_call_id=result.tool_call_id,
+                    tool_name=result.tool_name,
+                    status=result.status.value,
+                    content=_compact_tool_content(result),
+                    error_code=result.error_code,
+                    duration_ms=result.duration_ms,
+                )
+                for result in results
+            ],
         )
 
     async def _run_local(
@@ -817,6 +962,8 @@ class OrchestrationService:
         selection_response = None
         continuation_response = None
         tool_results: list[ToolResult] = []
+        model_passes = 0
+        max_model_passes = 2 if request.tools_enabled else 1
         tool_catalog_build_ms: int | None = None
         tool_selection_model_ms: int | None = None
         tool_execution_ms: int | None = None
@@ -827,7 +974,7 @@ class OrchestrationService:
             provider_tool_specs = self._provider_tool_specs(request)
             tool_catalog_build_ms = _elapsed_ms(tool_catalog_started)
             selection_started = time.perf_counter()
-            selection_response = await self.provider.chat(
+            selection_response = await self._provider_chat_with_capacity(
                 ProviderChatRequest(
                     model=decision.selected_model,
                     messages=self._messages_with_tool_boundary(provider_messages, request),
@@ -840,18 +987,23 @@ class OrchestrationService:
                     keep_alive=self._local_keep_alive(decision.selected_alias),
                 )
             )
+            model_passes += 1
             tool_selection_model_ms = _elapsed_ms(selection_started)
             provider_response = selection_response
-            if selection_response.tool_calls:
+            tool_calls = [
+                *selection_response.tool_calls,
+                *self._required_host_tool_calls(request, selection_response.tool_calls),
+            ]
+            if tool_calls:
                 tool_execution_started = time.perf_counter()
                 tool_results = await self._execute_tool_calls(
-                    selection_response.tool_calls,
+                    tool_calls,
                     request,
                     request_id,
                 )
                 tool_execution_ms = _elapsed_ms(tool_execution_started)
                 continuation_started = time.perf_counter()
-                continuation_response = await self.provider.chat(
+                continuation_response = await self._provider_chat_with_capacity(
                     ProviderChatRequest(
                         model=decision.selected_model,
                         messages=[
@@ -869,8 +1021,17 @@ class OrchestrationService:
                         keep_alive=self._local_keep_alive(decision.selected_alias),
                     )
                 )
+                model_passes += 1
                 continuation_model_ms = _elapsed_ms(continuation_started)
                 provider_response = continuation_response
+                provider_response = provider_response.model_copy(
+                    update={
+                        "content": _apply_synthesis_obligations(
+                            provider_response.content,
+                            tool_results,
+                        )
+                    }
+                )
             provider_ms = sum(
                 item.latency_ms
                 for item in (selection_response, continuation_response)
@@ -899,6 +1060,8 @@ class OrchestrationService:
                     total_ms=total_ms,
                     request_total_ms=total_ms,
                     provider_ms=provider_ms,
+                    model_passes=model_passes,
+                    max_model_passes=max_model_passes,
                     routing_ms=routing_ms,
                     retrieval_ms=(
                         knowledge_context.info.retrieval_latency_ms if knowledge_context else None
@@ -1027,6 +1190,8 @@ class OrchestrationService:
                         "sensitivity": request.sensitivity,
                         "allow_cloud": request.allow_cloud,
                         "allow_knowledge_cloud": request.allow_knowledge_cloud,
+                        "model_passes": model_passes,
+                        "max_model_passes": max_model_passes,
                         **self._knowledge_telemetry_metadata(knowledge_context),
                     },
                     prompt_content=prompt,
@@ -1074,7 +1239,7 @@ class OrchestrationService:
             }
             stream_method = getattr(self.provider, "chat_stream", None)
             if stream_method is None:
-                provider_response = await self.provider.chat(
+                provider_response = await self._provider_chat_with_capacity(
                     ProviderChatRequest(
                         model=decision.selected_model,
                         messages=provider_messages,
@@ -1091,7 +1256,8 @@ class OrchestrationService:
                 first_token_ms = _elapsed_ms(request_started)
                 yield {"event": "response.delta", "delta": provider_response.content}
             else:
-                async for provider_event in stream_method(
+                async for provider_event in self._provider_stream_with_capacity(
+                    stream_method,
                     ProviderChatRequest(
                         model=decision.selected_model,
                         messages=provider_messages,
@@ -1103,7 +1269,7 @@ class OrchestrationService:
                         max_tokens=request.max_tokens,
                         num_ctx=self._local_num_ctx(decision.selected_alias, knowledge_context),
                         keep_alive=self._local_keep_alive(decision.selected_alias),
-                    )
+                    ),
                 ):
                     if provider_event.type == "response.delta" and provider_event.delta:
                         if first_token_ms is None:
@@ -1139,6 +1305,8 @@ class OrchestrationService:
                     provider_ms=provider_ms,
                     first_token_ms=first_token_ms,
                     provider_start_ms=int((provider_started - request_started) * 1000),
+                    model_passes=1,
+                    max_model_passes=1,
                     routing_ms=routing_ms,
                     retrieval_ms=(
                         knowledge_context.info.retrieval_latency_ms if knowledge_context else None
@@ -1248,6 +1416,8 @@ class OrchestrationService:
                         "allow_knowledge_cloud": request.allow_knowledge_cloud,
                         "stream": True,
                         "first_token_ms": first_token_ms,
+                        "model_passes": 1,
+                        "max_model_passes": 1,
                         **self._knowledge_telemetry_metadata(knowledge_context),
                     },
                     prompt_content=prompt,

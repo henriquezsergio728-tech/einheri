@@ -39,6 +39,7 @@ class ToolExecutor:
         timeout_seconds: float,
         result_max_chars: int,
         approval_ttl_seconds: int = 300,
+        max_concurrent_calls: int | None = None,
     ) -> None:
         self.registry = registry
         self.policy = policy
@@ -47,6 +48,9 @@ class ToolExecutor:
         self.timeout_seconds = timeout_seconds
         self.result_max_chars = result_max_chars
         self.approval_ttl_seconds = approval_ttl_seconds
+        self._semaphore = (
+            asyncio.BoundedSemaphore(max_concurrent_calls) if max_concurrent_calls else None
+        )
 
     async def execute(
         self,
@@ -130,10 +134,17 @@ class ToolExecutor:
             )
 
         try:
-            content = await asyncio.wait_for(
-                definition.handler(parsed, context),
-                timeout=self.timeout_seconds,
-            )
+            if self._semaphore is None:
+                content = await asyncio.wait_for(
+                    definition.handler(parsed, context),
+                    timeout=self.timeout_seconds,
+                )
+            else:
+                async with self._semaphore:
+                    content = await asyncio.wait_for(
+                        definition.handler(parsed, context),
+                        timeout=self.timeout_seconds,
+                    )
             content, truncation = _bounded_content(content, self.result_max_chars)
             result = ToolResult(
                 tool_call_id=invocation.tool_call_id,

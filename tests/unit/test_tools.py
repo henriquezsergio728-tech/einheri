@@ -50,6 +50,17 @@ async def echo_handler(args: EchoInput, _context: ToolExecutionContext) -> dict:
     return {"value": args.value}
 
 
+class AddInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    a: int
+    b: int
+
+
+async def add_handler(args: AddInput, _context: ToolExecutionContext) -> dict:
+    return {"result": args.a + args.b}
+
+
 def _definition(name: str = "test.echo", *, risk: ToolRisk = ToolRisk.READ_ONLY) -> ToolDefinition:
     return ToolDefinition(
         spec=ToolSpec(
@@ -62,6 +73,21 @@ def _definition(name: str = "test.echo", *, risk: ToolRisk = ToolRisk.READ_ONLY)
         ),
         input_model=EchoInput,
         handler=echo_handler,
+    )
+
+
+def _add_definition(name: str = "test.add") -> ToolDefinition:
+    return ToolDefinition(
+        spec=ToolSpec(
+            name=name,
+            description="Add two integers.",
+            input_schema=AddInput.model_json_schema(),
+            risk=ToolRisk.READ_ONLY,
+            workspace_required=False,
+            approval=ToolPermission.AUTO,
+        ),
+        input_model=AddInput,
+        handler=add_handler,
     )
 
 
@@ -919,6 +945,55 @@ class MultiToolProvider(FakeProvider):
         )
 
 
+class SkipsGitStatusProvider(FakeProvider):
+    async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse:
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            return ProviderChatResponse(
+                model=request.model,
+                content="I only used architecture notes.",
+                finish_reason="stop",
+                usage=Usage(prompt_tokens=5, completion_tokens=4, total_tokens=9),
+                latency_ms=2,
+                tool_calls=[],
+            )
+        assert "git.status" in request.messages[-1].content
+        return ProviderChatResponse(
+            model=request.model,
+            content="The repository is dirty and the architecture rule applies.",
+            finish_reason="stop",
+            usage=Usage(prompt_tokens=8, completion_tokens=8, total_tokens=16),
+            latency_ms=2,
+        )
+
+
+class VagueToolResultProvider(FakeProvider):
+    async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse:
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            return ProviderChatResponse(
+                model=request.model,
+                content="",
+                finish_reason="stop",
+                usage=Usage(prompt_tokens=5, completion_tokens=0, total_tokens=5),
+                latency_ms=2,
+                tool_calls=[
+                    ProviderToolCall(
+                        tool_call_id="add",
+                        name="test.add",
+                        arguments={"a": 37, "b": 58},
+                    )
+                ],
+            )
+        return ProviderChatResponse(
+            model=request.model,
+            content="The tool returned the requested calculation.",
+            finish_reason="stop",
+            usage=Usage(prompt_tokens=8, completion_tokens=6, total_tokens=14),
+            latency_ms=2,
+        )
+
+
 @pytest.mark.asyncio
 async def test_local_fast_ordinary_prompt_gets_concision_instruction(tmp_path):
     settings = _settings(tmp_path)
@@ -1097,6 +1172,116 @@ async def test_orchestration_model_tool_round_trip_and_no_tool_regression(tmp_pa
     assert plain.content == "hi"
     assert plain_provider.requests[0].tools is None
     assert len(audit.recent(20)) == before_plain
+
+
+@pytest.mark.asyncio
+async def test_required_live_git_status_is_not_skipped_when_authorized(tmp_path):
+    settings = _settings(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+    (root / "README.md").write_text("clean\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=root, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    (root / "README.md").write_text("dirty\n", encoding="utf-8")
+    provider = SkipsGitStatusProvider()
+    knowledge = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    workspace_repo = WorkspaceRepository(settings.storage.database_path)
+    collection = knowledge.create_collection("repo")
+    workspace = workspace_repo.create_workspace(
+        name="repo",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+    executor = ToolExecutor(
+        build_tool_registry(settings, workspace_repo, knowledge, provider),
+        ToolPolicy(),
+        ToolExecutionRepository(settings.storage.database_path),
+        timeout_seconds=settings.tools.timeout_seconds,
+        result_max_chars=settings.tools.result_max_chars,
+    )
+    service = OrchestrationService(
+        settings,
+        provider,
+        TelemetryRepository(settings.storage.database_path),
+        None,
+        knowledge,
+        executor,
+    )
+
+    response = await service.chat(
+        ChatRequest(
+            messages=[
+                ChatMessage(
+                    role="user",
+                    content=(
+                        "Using the CURRENT Git status, tell me whether this repository is clean."
+                    ),
+                )
+            ],
+            tools_enabled=True,
+            metadata={"workspace_id": workspace.workspace_id, "caller_cwd": root.as_posix()},
+        ),
+        request_id="req-required-git",
+    )
+
+    assert [call.tool_name for call in response.tools.calls] == ["git.status"]
+    assert response.tools.evidence[0].content["clean"] is False
+    assert "README.md" in response.tools.evidence[0].content["modified"]
+    assert "dirty" in response.content
+    assert response.timing.model_passes == 2
+
+
+@pytest.mark.asyncio
+async def test_tool_result_obligation_preserves_requested_result(tmp_path):
+    settings = _settings(tmp_path)
+    provider = VagueToolResultProvider()
+    registry = ToolRegistry()
+    registry.register(_add_definition())
+    executor = ToolExecutor(
+        registry,
+        ToolPolicy(),
+        ToolExecutionRepository(settings.storage.database_path),
+        timeout_seconds=settings.tools.timeout_seconds,
+        result_max_chars=settings.tools.result_max_chars,
+    )
+    service = OrchestrationService(
+        settings,
+        provider,
+        TelemetryRepository(settings.storage.database_path),
+        tool_executor=executor,
+    )
+
+    response = await service.chat(
+        ChatRequest(
+            messages=[ChatMessage(role="user", content="Use the tool to add 37 and 58.")],
+            tools_enabled=True,
+        ),
+        request_id="req-obligation",
+    )
+
+    assert response.tools.evidence[0].content["result"] == 95
+    assert "95" in response.content
+    assert "Tool result preserved" in response.content
+    assert response.timing.model_passes == 2
 
 
 @pytest.mark.asyncio

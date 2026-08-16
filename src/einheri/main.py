@@ -17,6 +17,7 @@ from einheri.api.routes_chat import get_service_dependency
 from einheri.api.routes_chat import router as chat_router
 from einheri.api.routes_health import (
     get_cloud_provider_dependency,
+    get_metrics_service_dependency,
     get_provider_dependency,
     get_settings_dependency,
 )
@@ -35,7 +36,7 @@ from einheri.api.routes_workspaces import router as workspace_router
 from einheri.config import SERVICE_NAME, get_settings
 from einheri.knowledge.service import KnowledgeService
 from einheri.logging import configure_logging
-from einheri.mcp_gateway.tools import import_mcp_tools
+from einheri.mcp_gateway.tools import close_mcp_runtime_sessions, import_mcp_tools
 from einheri.orchestration.service import OrchestrationError, OrchestrationService
 from einheri.providers.litellm import LiteLLMProvider
 from einheri.providers.ollama import OllamaProvider
@@ -85,6 +86,7 @@ def create_app() -> FastAPI:
             timeout_seconds=settings.tools.timeout_seconds,
             result_max_chars=settings.tools.result_max_chars,
             approval_ttl_seconds=settings.tools.approval_ttl_seconds,
+            max_concurrent_calls=settings.operations.max_concurrent_tool_requests,
         )
         service = OrchestrationService(
             settings,
@@ -100,6 +102,7 @@ def create_app() -> FastAPI:
         app.state.service = service
         app.state.knowledge_service = knowledge_service
         yield
+        await close_mcp_runtime_sessions()
         await provider.close()
         if cloud_provider is not None:
             await cloud_provider.close()
@@ -133,6 +136,7 @@ def create_test_app(settings, provider, cloud_provider=None) -> FastAPI:
         timeout_seconds=settings.tools.timeout_seconds,
         result_max_chars=settings.tools.result_max_chars,
         approval_ttl_seconds=settings.tools.approval_ttl_seconds,
+        max_concurrent_calls=settings.operations.max_concurrent_tool_requests,
     )
     api.state.service = OrchestrationService(
         settings,
@@ -184,6 +188,7 @@ def _install_routes(api: FastAPI) -> None:
     api.dependency_overrides[get_settings_dependency] = _settings
     api.dependency_overrides[get_provider_dependency] = _provider
     api.dependency_overrides[get_cloud_provider_dependency] = _cloud_provider
+    api.dependency_overrides[get_metrics_service_dependency] = _service
     api.dependency_overrides[get_service_dependency] = _service
     api.dependency_overrides[get_tool_service_dependency] = _service
     api.dependency_overrides[get_knowledge_service_dependency] = _knowledge_service

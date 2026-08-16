@@ -35,11 +35,16 @@ class LocalStdioMcpClient:
         max_schema_chars: int,
         max_description_chars: int,
         stderr_max_chars: int,
+        reusable: bool = False,
     ) -> None:
         self.server = server
         self.max_schema_chars = max_schema_chars
         self.max_description_chars = max_description_chars
         self.stderr_max_chars = stderr_max_chars
+        self.reusable = reusable
+        self._client_context = None
+        self._client = None
+        self._reuse_count = 0
 
     async def discover(self, max_tools: int) -> list[McpToolDescriptor]:
         response = await self._session_request(
@@ -120,6 +125,23 @@ class LocalStdioMcpClient:
         except McpClientError as exc:
             return {"ok": False, "error_code": exc.code, "message": exc.message}
 
+    @property
+    def reuse_count(self) -> int:
+        return self._reuse_count
+
+    async def close(self) -> None:
+        if self._client_context is not None:
+            context = self._client_context
+            self._client_context = None
+            self._client = None
+            try:
+                await asyncio.wait_for(context.__aexit__(None, None, None), timeout=2)
+            except TimeoutError:
+                return
+
+    async def invalidate(self) -> None:
+        await self.close()
+
     async def _session_request(self, operation: str, params: dict[str, Any], timeout: float) -> Any:
         executable = _resolve_executable(self.server.command)
         env = _minimal_env(self.server.env)
@@ -131,27 +153,51 @@ class LocalStdioMcpClient:
             cwd=self.server.cwd or Path.cwd(),
         )
         try:
+            if self.reusable:
+                if self._client is None:
+                    context = Client(
+                        stdio_client(server_params),
+                        read_timeout_seconds=timeout,
+                    )
+                    self._client = await context.__aenter__()
+                    self._client_context = context
+                else:
+                    self._reuse_count += 1
+                return await self._client_request(self._client, operation, params, timeout)
             async with Client(
                 stdio_client(server_params),
                 read_timeout_seconds=timeout,
             ) as client:
-                if operation == "tools/list":
-                    return await asyncio.wait_for(client.list_tools(), timeout=timeout)
-                if operation == "tools/call":
-                    return await asyncio.wait_for(
-                        client.call_tool(
-                            params["name"],
-                            params.get("arguments") or {},
-                            read_timeout_seconds=timeout,
-                        ),
-                        timeout=timeout,
-                    )
+                return await self._client_request(client, operation, params, timeout)
         except TimeoutError as exc:
+            await self.invalidate()
             raise McpClientError("MCP_TIMEOUT", "MCP server timed out.") from exc
         except FileNotFoundError as exc:
+            await self.invalidate()
             raise McpClientError("MCP_EXECUTABLE_NOT_FOUND", "MCP executable not found.") from exc
         except Exception as exc:
+            await self.invalidate()
             raise McpClientError("MCP_PROCESS_FAILED", "MCP SDK operation failed.") from exc
+
+    async def _client_request(
+        self,
+        client,
+        operation: str,
+        params: dict[str, Any],
+        timeout: float,
+    ) -> Any:
+        if operation == "tools/list":
+            return await asyncio.wait_for(client.list_tools(), timeout=timeout)
+        if operation == "tools/call":
+            return await asyncio.wait_for(
+                client.call_tool(
+                    params["name"],
+                    params.get("arguments") or {},
+                    read_timeout_seconds=timeout,
+                ),
+                timeout=timeout,
+            )
+        raise McpClientError("MCP_PROTOCOL_ERROR", "Unknown MCP operation.")
 
 
 def _resolve_executable(command: str) -> str:

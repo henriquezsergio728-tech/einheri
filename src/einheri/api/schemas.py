@@ -41,6 +41,7 @@ ErrorCode = Literal[
     "TOOL_EXECUTION_FAILED",
     "TOOL_TIMEOUT",
     "TOOL_RESULT_TOO_LARGE",
+    "BACKPRESSURE",
     "COLLECTION_NOT_FOUND",
     "SOURCE_SECURITY_ERROR",
     "EMBEDDING_MODEL_UNAVAILABLE",
@@ -156,6 +157,8 @@ class Timing(BaseModel):
     provider_ms: int | None = None
     first_token_ms: int | None = None
     provider_start_ms: int | None = None
+    model_passes: int | None = None
+    max_model_passes: int | None = None
     request_total_ms: int | None = None
     routing_ms: int | None = None
     retrieval_ms: int | None = None
@@ -249,9 +252,19 @@ class ToolExecutionInfo(BaseModel):
     truncated: bool = False
 
 
+class ToolEvidence(BaseModel):
+    tool_call_id: str
+    tool_name: str
+    status: str
+    content: dict[str, Any] = Field(default_factory=dict)
+    error_code: str | None = None
+    duration_ms: int | None = None
+
+
 class ToolInfo(BaseModel):
     used: bool = False
     calls: list[ToolExecutionInfo] = Field(default_factory=list)
+    evidence: list[ToolEvidence] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):

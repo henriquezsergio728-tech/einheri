@@ -170,6 +170,7 @@ async def _service(
             timeout_seconds=settings.tools.timeout_seconds,
             result_max_chars=settings.tools.result_max_chars,
             approval_ttl_seconds=settings.tools.approval_ttl_seconds,
+            max_concurrent_calls=settings.operations.max_concurrent_tool_requests,
         )
     return (
         OrchestrationService(
@@ -218,6 +219,7 @@ async def _tool_executor(settings: Settings):
         timeout_seconds=settings.tools.timeout_seconds,
         result_max_chars=settings.tools.result_max_chars,
         approval_ttl_seconds=settings.tools.approval_ttl_seconds,
+        max_concurrent_calls=settings.operations.max_concurrent_tool_requests,
     )
     return executor, provider
 
@@ -2284,6 +2286,22 @@ def perf_status(as_json: Annotated[bool, typer.Option("--json")] = False) -> Non
             "result_max_chars": settings.tools.result_max_chars,
             "timeout_seconds": settings.tools.timeout_seconds,
         },
+        "operations": {
+            "model_concurrency_limit": settings.operations.max_concurrent_model_requests,
+            "model_backpressure_timeout_seconds": (
+                settings.operations.model_backpressure_timeout_seconds
+            ),
+            "tool_concurrency_limit": settings.operations.max_concurrent_tool_requests,
+            "mcp_concurrency_limit": settings.operations.max_concurrent_mcp_calls,
+            "mcp_reuse_enabled": False,
+            "model_pass_defaults": {
+                "plain": 1,
+                "grounded": 1,
+                "tool": 2,
+                "grounded_tool": 2,
+                "mcp": 2,
+            },
+        },
         "telemetry": {
             "request_stage_timing": True,
             "ollama_native_timing": True,
@@ -2309,6 +2327,8 @@ def perf_status(as_json: Annotated[bool, typer.Option("--json")] = False) -> Non
     typer.echo(f"  keep_alive gen   {settings.ollama.local_general_keep_alive}")
     typer.echo(f"  keep_alive emb   {settings.ollama.embedding_keep_alive}")
     typer.echo(f"  grounded num_ctx {settings.ollama.local_fast_grounded_num_ctx}")
+    typer.echo(f"  model concurrency {settings.operations.max_concurrent_model_requests}")
+    typer.echo(f"  backpressure wait {settings.operations.model_backpressure_timeout_seconds}s")
     typer.echo("  think default    false explicit")
     typer.echo("  telemetry        stage timings + Ollama native timings")
 

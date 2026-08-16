@@ -22,6 +22,20 @@ class McpToolInput(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+def _runtime_client(settings: Settings, server: McpServerConfig) -> LocalStdioMcpClient:
+    return LocalStdioMcpClient(
+        server,
+        max_schema_chars=settings.mcp.max_schema_chars,
+        max_description_chars=settings.mcp.max_description_chars,
+        stderr_max_chars=settings.mcp.stderr_max_chars,
+        reusable=False,
+    )
+
+
+async def close_mcp_runtime_sessions() -> None:
+    return None
+
+
 async def import_mcp_tools(settings: Settings, registry: ToolRegistry) -> list[str]:
     imported: list[str] = []
     native_names = {spec.name for spec in registry.list()}
@@ -68,12 +82,7 @@ def _definition(
     descriptor,
 ) -> ToolDefinition:
     async def handler(args: McpToolInput, _context: ToolExecutionContext) -> dict[str, Any]:
-        client = LocalStdioMcpClient(
-            server,
-            max_schema_chars=settings.mcp.max_schema_chars,
-            max_description_chars=settings.mcp.max_description_chars,
-            stderr_max_chars=settings.mcp.stderr_max_chars,
-        )
+        client = _runtime_client(settings, server)
         result = await client.call_tool(remote_name, args.model_dump())
         if not result.success:
             raise RuntimeError(result.error_code or "MCP_TOOL_ERROR")

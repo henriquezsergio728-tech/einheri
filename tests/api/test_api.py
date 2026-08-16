@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -64,6 +66,19 @@ class PatchProposalProvider(FakeProvider):
         )
 
 
+class SlowProvider(FakeProvider):
+    async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse:
+        self.requests.append(request)
+        await asyncio.sleep(0.2)
+        return ProviderChatResponse(
+            model=request.model,
+            content="slow answer",
+            finish_reason="stop",
+            usage=Usage(prompt_tokens=1, completion_tokens=2, total_tokens=3),
+            latency_ms=200,
+        )
+
+
 @pytest.mark.asyncio
 async def test_health_does_not_require_ollama(settings):
     async with httpx.AsyncClient(
@@ -73,6 +88,50 @@ async def test_health_does_not_require_ollama(settings):
         response = await client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_metrics_are_bounded_and_privacy_safe(settings):
+    async with httpx.AsyncClient(transport=transport(settings), base_url="http://test") as client:
+        response = await client.get("/metrics")
+    assert response.status_code == 200
+    text = response.text
+    assert "einheri_requests_total" in text
+    assert "einheri_model_concurrency_limit" in text
+    assert "prompt" not in text.lower()
+    assert "request_id" not in text
+
+
+@pytest.mark.asyncio
+async def test_model_backpressure_is_structured(settings):
+    settings = settings.model_copy(
+        update={
+            "operations": settings.operations.model_copy(
+                update={
+                    "max_concurrent_model_requests": 1,
+                    "model_backpressure_timeout_seconds": 0.01,
+                }
+            )
+        }
+    )
+    async with httpx.AsyncClient(
+        transport=transport(settings, SlowProvider()),
+        base_url="http://test",
+    ) as client:
+        first = asyncio.create_task(
+            client.post("/v1/chat", json={"messages": [{"role": "user", "content": "one"}]})
+        )
+        await asyncio.sleep(0.05)
+        second = await client.post(
+            "/v1/chat",
+            json={"messages": [{"role": "user", "content": "two"}]},
+        )
+        first_response = await first
+        metrics = await client.get("/metrics")
+    assert first_response.status_code == 200
+    assert second.status_code == 503
+    assert second.json()["error"]["code"] == "BACKPRESSURE"
+    assert "einheri_backpressure_rejections_total 1" in metrics.text
 
 
 @pytest.mark.asyncio

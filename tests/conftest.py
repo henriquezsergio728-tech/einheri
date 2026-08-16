@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
 from einheri.config import Settings
+from einheri.mcp_gateway.tools import close_mcp_runtime_sessions
 from tests.fixtures.fakes import FakeProvider
+
+
+@pytest.fixture(autouse=True)
+def close_mcp_sessions_after_test():
+    yield
+    asyncio.run(close_mcp_runtime_sessions())
 
 
 @pytest.fixture

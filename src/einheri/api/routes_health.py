@@ -26,6 +26,10 @@ async def get_cloud_provider_dependency() -> ChatProvider | None:
     raise RuntimeError("cloud provider dependency was not configured")
 
 
+async def get_metrics_service_dependency():
+    raise RuntimeError("service dependency was not configured")
+
+
 @router.get("/health", response_model=HealthResponse)
 async def health(
     settings: Annotated[Settings, Depends(get_settings_dependency)],
@@ -86,10 +90,35 @@ async def ready(
 
 
 @router.get("/metrics")
-async def metrics() -> Response:
+async def metrics(
+    settings: Annotated[Settings, Depends(get_settings_dependency)],
+    service: Annotated[object, Depends(get_metrics_service_dependency)],
+) -> Response:
+    snapshot = (
+        service.metrics_snapshot()
+        if hasattr(service, "metrics_snapshot")
+        else {
+            "requests_total": 0,
+            "requests_in_flight": 0,
+            "model_concurrency_limit": settings.operations.max_concurrent_model_requests,
+            "backpressure_rejections_total": 0,
+        }
+    )
     return Response(
         content="# HELP einheri_info Einheri placeholder metric\n"
         "# TYPE einheri_info gauge\n"
-        'einheri_info{service="einheri",profile="offline"} 1\n',
+        f'einheri_info{{service="einheri",profile="{settings.profile}"}} 1\n'
+        "# HELP einheri_requests_total Total chat requests handled by this process\n"
+        "# TYPE einheri_requests_total counter\n"
+        f"einheri_requests_total {snapshot['requests_total']}\n"
+        "# HELP einheri_requests_in_flight Active local model generations\n"
+        "# TYPE einheri_requests_in_flight gauge\n"
+        f"einheri_requests_in_flight {snapshot['requests_in_flight']}\n"
+        "# HELP einheri_model_concurrency_limit Configured local model concurrency limit\n"
+        "# TYPE einheri_model_concurrency_limit gauge\n"
+        f"einheri_model_concurrency_limit {snapshot['model_concurrency_limit']}\n"
+        "# HELP einheri_backpressure_rejections_total Requests rejected by backpressure\n"
+        "# TYPE einheri_backpressure_rejections_total counter\n"
+        f"einheri_backpressure_rejections_total {snapshot['backpressure_rejections_total']}\n",
         media_type="text/plain; version=0.0.4",
     )

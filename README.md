@@ -39,6 +39,12 @@ local model availability, cloud gateway state when enabled, and knowledge embedd
 availability. If SQLite is healthy but Ollama is unavailable, the service can still start
 and reports degraded readiness instead of waiting indefinitely.
 
+Local model generation is bounded by configured concurrency. When capacity is exhausted,
+Einheri returns structured `BACKPRESSURE` instead of queueing indefinitely. Chat timing
+includes `model_passes`; deterministic direct tool commands still avoid model calls.
+`/metrics` exposes bounded process counters without prompt text, request IDs, workspace
+paths, tool arguments, JWT subjects, or raw tool output.
+
 Workspace knowledge can be checked and refreshed explicitly:
 
 ```bash

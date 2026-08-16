@@ -265,6 +265,13 @@ class ToolConfig(BaseModel):
     approval_ttl_seconds: int = Field(default=300, ge=30, le=3600)
 
 
+class OperationsConfig(BaseModel):
+    max_concurrent_model_requests: int = Field(default=1, ge=1, le=8)
+    model_backpressure_timeout_seconds: float = Field(default=0.25, ge=0, le=30)
+    max_concurrent_tool_requests: int = Field(default=8, ge=1, le=64)
+    max_concurrent_mcp_calls: int = Field(default=4, ge=1, le=32)
+
+
 class McpToolImportConfig(BaseModel):
     enabled: bool = True
     remote_name: str
@@ -407,6 +414,7 @@ class Settings(BaseModel):
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
     tools: ToolConfig = Field(default_factory=ToolConfig)
+    operations: OperationsConfig = Field(default_factory=OperationsConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
     mcp_server_auth: McpServerAuthConfig = Field(default_factory=McpServerAuthConfig)
 
@@ -662,6 +670,14 @@ def _merge_env(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
         merged.setdefault("tools", {})["timeout_seconds"] = float(value)
     if value := env.get("EINHERI_TOOL_APPROVAL_TTL_SECONDS"):
         merged.setdefault("tools", {})["approval_ttl_seconds"] = int(value)
+    if value := env.get("EINHERI_MAX_CONCURRENT_MODEL_REQUESTS"):
+        merged.setdefault("operations", {})["max_concurrent_model_requests"] = int(value)
+    if value := env.get("EINHERI_MODEL_BACKPRESSURE_TIMEOUT_SECONDS"):
+        merged.setdefault("operations", {})["model_backpressure_timeout_seconds"] = float(value)
+    if value := env.get("EINHERI_MAX_CONCURRENT_TOOL_REQUESTS"):
+        merged.setdefault("operations", {})["max_concurrent_tool_requests"] = int(value)
+    if value := env.get("EINHERI_MAX_CONCURRENT_MCP_CALLS"):
+        merged.setdefault("operations", {})["max_concurrent_mcp_calls"] = int(value)
     if value := env.get("EINHERI_MCP_ENABLED"):
         merged.setdefault("mcp", {})["enabled"] = _parse_scalar(value)
     if value := env.get("EINHERI_MCP_SERVERS_JSON"):
