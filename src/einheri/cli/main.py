@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 import typer
 from pydantic import ValidationError
 
-from einheri.api.schemas import ChatMessage, ChatRequest, KnowledgeRequest
+from einheri.api.schemas import ChatMessage, ChatRequest, ChatResponse, KnowledgeRequest
 from einheri.config import OfflinePolicyViolation, Settings, load_settings
 from einheri.git_inspection import GitAdapter
 from einheri.orchestration.router import DeterministicRouter
@@ -1938,6 +1938,11 @@ def ask(
     ] = False,
     temperature: Annotated[float, typer.Option("--temperature")] = 0.2,
     max_tokens: Annotated[int | None, typer.Option("--max-tokens")] = None,
+    output_profile: Annotated[
+        str,
+        typer.Option("--output-profile", help="Response profile: concise, standard, or detailed."),
+    ] = "standard",
+    no_stream: Annotated[bool, typer.Option("--no-stream")] = False,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Run a local AI request."""
@@ -1950,6 +1955,9 @@ def ask(
         try:
             if no_knowledge and knowledge:
                 typer.echo("--no-knowledge cannot be combined with --knowledge", err=True)
+                return 2
+            if output_profile not in {"concise", "standard", "detailed"}:
+                typer.echo("--output-profile must be concise, standard, or detailed", err=True)
                 return 2
             workspace = None if knowledge else _resolve_workspace(settings)
             selected_knowledge = knowledge
@@ -2004,12 +2012,21 @@ def ask(
                 max_tokens
                 if max_tokens is not None
                 else (
-                    INTERACTIVE_GROUNDED_MAX_TOKENS
-                    if knowledge_request and mode in {"local_only", "local_first"}
-                    else PLAIN_LOCAL_MAX_TOKENS
+                    160
+                    if output_profile == "concise"
+                    else 768
+                    if output_profile == "detailed"
+                    else (
+                        INTERACTIVE_GROUNDED_MAX_TOKENS
+                        if knowledge_request and mode in {"local_only", "local_first"}
+                        else PLAIN_LOCAL_MAX_TOKENS
+                    )
                 )
             )
-            metadata = {"client_surface": "cli_interactive"}
+            metadata = {
+                "client_surface": "cli_interactive",
+                "output_profile": output_profile,
+            }
             if workspace is not None:
                 metadata.update(
                     {
@@ -2027,25 +2044,57 @@ def ask(
                 if "include_knowledge" not in str(exc):
                     raise
                 service, provider = await _service(settings)
-            response = await service.chat(
-                ChatRequest(
-                    messages=[ChatMessage(role="user", content=prompt)],
-                    task_type=task_type,
-                    force_model=model,
-                    execution_mode=mode,
-                    allow_cloud=allow_cloud,
-                    allow_knowledge_cloud=allow_knowledge_cloud,
-                    sensitivity=sensitivity,
-                    fallback_to_local=fallback_to_local,
-                    temperature=temperature,
-                    max_tokens=effective_max_tokens,
-                    metadata=metadata,
-                    knowledge=knowledge_request,
-                    tools_enabled=effective_tools,
-                    allow_mutations=allow_mutations,
-                ),
-                request_id="cli",
+            chat_request = ChatRequest(
+                messages=[ChatMessage(role="user", content=prompt)],
+                task_type=task_type,
+                force_model=model,
+                execution_mode=mode,
+                allow_cloud=allow_cloud,
+                allow_knowledge_cloud=allow_knowledge_cloud,
+                sensitivity=sensitivity,
+                fallback_to_local=fallback_to_local,
+                temperature=temperature,
+                max_tokens=effective_max_tokens,
+                metadata=metadata,
+                knowledge=knowledge_request,
+                tools_enabled=effective_tools,
+                allow_mutations=allow_mutations,
             )
+            response = None
+            if not as_json and not no_stream and hasattr(service, "chat_stream"):
+                async for event in service.chat_stream(chat_request, request_id="cli"):
+                    name = event.get("event")
+                    if name == "response.started":
+                        typer.echo(
+                            f"provider: ollama alias: {event.get('model_alias')}",
+                            err=True,
+                        )
+                    elif name == "knowledge.status":
+                        info = event.get("knowledge")
+                        if isinstance(info, dict):
+                            typer.echo(
+                                "knowledge: "
+                                f"{info.get('evidence_selected', 0)}/"
+                                f"{info.get('evidence_available', 0)} evidence, "
+                                f"{info.get('context_chars', 0)} chars",
+                                err=True,
+                            )
+                    elif name == "tool.completed":
+                        tool = event.get("tool")
+                        if isinstance(tool, dict):
+                            typer.echo(
+                                f"tool: {tool.get('tool_name')} status: {tool.get('status')}",
+                                err=True,
+                            )
+                    elif name == "response.delta":
+                        typer.echo(event.get("delta") or "", nl=False)
+                    elif name == "response.completed":
+                        raw = event.get("response")
+                        if isinstance(raw, dict):
+                            response = ChatResponse.model_validate(raw)
+                typer.echo("")
+                return 0
+            response = await service.chat(chat_request, request_id="cli")
         except OrchestrationError as exc:
             if not as_json and exc.code == "INFERENCE_TIMEOUT":
                 _print_inference_timeout_guidance(
@@ -2223,6 +2272,12 @@ def perf_status(as_json: Annotated[bool, typer.Option("--json")] = False) -> Non
             "chat_top_k": settings.knowledge.chat_top_k,
             "chat_context_max_chars": settings.knowledge.chat_context_max_chars,
             "chat_max_chunks_per_source": settings.knowledge.chat_max_chunks_per_source,
+        },
+        "streaming": {
+            "provider_streaming": True,
+            "cli_default": True,
+            "native_sse": "/v1/chat/stream",
+            "openai_compatible_stream": "/v1/chat/completions stream=true",
         },
         "tools": {
             "max_calls_per_request": settings.tools.max_calls_per_request,

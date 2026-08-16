@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -20,6 +21,7 @@ from einheri.providers.base import (
     ProviderMalformedResponse,
     ProviderModel,
     ProviderReasoningOutputLeak,
+    ProviderStreamEvent,
     ProviderTimeout,
     ProviderToolCall,
     ProviderUnavailable,
@@ -96,24 +98,7 @@ class OllamaProvider:
 
     async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse:
         started = time.perf_counter()
-        payload: dict[str, Any] = {
-            "model": request.model,
-            "messages": [message.model_dump() for message in _prepare_messages_for_ollama(request)],
-            "stream": False,
-            "options": _generation_options(request),
-        }
-        if _should_send_think(request):
-            payload["think"] = request.think
-        if request.max_tokens is not None:
-            payload["options"]["num_predict"] = request.max_tokens
-        if request.num_ctx is not None:
-            payload["options"]["num_ctx"] = request.num_ctx
-        if request.format is not None:
-            payload["format"] = request.format
-        if request.tools:
-            payload["tools"] = request.tools
-        if request.keep_alive is not None:
-            payload["keep_alive"] = request.keep_alive
+        payload = _chat_payload(request, stream=False)
 
         try:
             response = await self._client.post("/api/chat", json=payload)
@@ -133,6 +118,70 @@ class OllamaProvider:
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         return normalize_chat_response(body, request.model, latency_ms, think=request.think)
+
+    async def chat_stream(
+        self,
+        request: ProviderChatRequest,
+    ) -> AsyncIterator[ProviderStreamEvent]:
+        started = time.perf_counter()
+        payload = _chat_payload(request, stream=True)
+        yield ProviderStreamEvent(type="response.started", elapsed_ms=0)
+        content_parts: list[str] = []
+        final_body: dict[str, Any] | None = None
+        try:
+            async with self._client.stream("POST", "/api/chat", json=payload) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.strip():
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise ProviderMalformedResponse(
+                            "Ollama returned malformed streaming JSON"
+                        ) from exc
+                    message = chunk.get("message")
+                    delta = ""
+                    if isinstance(message, dict) and isinstance(message.get("content"), str):
+                        delta = message["content"]
+                    if delta:
+                        content_parts.append(delta)
+                        yield ProviderStreamEvent(
+                            type="response.delta",
+                            delta=delta,
+                            elapsed_ms=int((time.perf_counter() - started) * 1000),
+                        )
+                    if chunk.get("done") is True:
+                        final_body = chunk
+                        break
+        except (httpx.ConnectError, httpx.NetworkError) as exc:
+            raise ProviderUnavailable(
+                "Ollama is not reachable on the configured local URL"
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise ProviderTimeout("Timed out during local Ollama streaming inference") from exc
+        except httpx.HTTPStatusError as exc:
+            detail = exc.response.text[:300] if exc.response is not None else ""
+            raise ProviderInferenceError(f"Ollama streaming inference failed: {detail}") from exc
+
+        if final_body is None:
+            raise ProviderMalformedResponse("Ollama streaming response did not complete")
+        message = final_body.get("message")
+        if not isinstance(message, dict):
+            final_body["message"] = {"role": "assistant", "content": "".join(content_parts)}
+        else:
+            message["content"] = "".join(content_parts)
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        yield ProviderStreamEvent(
+            type="response.completed",
+            response=normalize_chat_response(
+                final_body,
+                request.model,
+                latency_ms,
+                think=request.think,
+            ),
+            elapsed_ms=latency_ms,
+        )
 
     async def embed(self, request: ProviderEmbeddingRequest) -> ProviderEmbeddingResponse:
         if not request.texts:
@@ -277,6 +326,28 @@ def normalize_chat_response(
         tool_calls=_tool_calls(tool_calls),
         raw=body,
     )
+
+
+def _chat_payload(request: ProviderChatRequest, *, stream: bool) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": request.model,
+        "messages": [message.model_dump() for message in _prepare_messages_for_ollama(request)],
+        "stream": stream,
+        "options": _generation_options(request),
+    }
+    if _should_send_think(request):
+        payload["think"] = request.think
+    if request.max_tokens is not None:
+        payload["options"]["num_predict"] = request.max_tokens
+    if request.num_ctx is not None:
+        payload["options"]["num_ctx"] = request.num_ctx
+    if request.format is not None:
+        payload["format"] = request.format
+    if request.tools:
+        payload["tools"] = request.tools
+    if request.keep_alive is not None:
+        payload["keep_alive"] = request.keep_alive
+    return payload
 
 
 def _tool_calls(raw_tool_calls: Any) -> list[ProviderToolCall]:

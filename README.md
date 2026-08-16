@@ -25,6 +25,15 @@ Run the native API in the foreground:
 uv run ein serve --host 127.0.0.1 --port 8090
 ```
 
+Ask streams human-readable output by default:
+
+```bash
+uv run ein ask "Summarize this project in two sentences."
+```
+
+Use `--json` for one final machine-readable response, or `--no-stream` to force buffered
+CLI output.
+
 `/health` is cheap liveness and does not require Ollama. `/ready` reports SQLite writability,
 local model availability, cloud gateway state when enabled, and knowledge embedding
 availability. If SQLite is healthy but Ollama is unavailable, the service can still start
@@ -39,6 +48,43 @@ uv run ein knowledge refresh <collection> <path>
 
 Grounded workspace asks do not silently refresh stale knowledge. If source files changed,
 run `uv run ein index` or `uv run ein knowledge refresh ...` first.
+
+Native HTTP chat:
+
+```bash
+curl http://127.0.0.1:8090/v1/chat \
+  -H 'content-type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Hello"}]}'
+```
+
+Native streaming chat:
+
+```bash
+curl -N http://127.0.0.1:8090/v1/chat/stream \
+  -H 'content-type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Hello"}]}'
+```
+
+OpenAI-compatible chat completions subset:
+
+```bash
+curl http://127.0.0.1:8090/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -d '{"model":"local-fast","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+Python client:
+
+```python
+from einheri import EinheriClient
+
+with EinheriClient("http://127.0.0.1:8090") as client:
+    print(client.health())
+    print(client.chat("Hello")["content"])
+    for event in client.chat_stream("Hello"):
+        if event.get("event") == "response.delta":
+            print(event["delta"], end="")
+```
 
 ## Architecture
 

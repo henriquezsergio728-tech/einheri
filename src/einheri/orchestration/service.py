@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -31,6 +32,7 @@ from einheri.providers.base import (
     ChatProvider,
     CloudProviderError,
     ProviderChatRequest,
+    ProviderChatResponse,
     ProviderEmptyResponse,
     ProviderInferenceError,
     ProviderMalformedResponse,
@@ -279,6 +281,56 @@ class OrchestrationService:
         total_ms = int((time.perf_counter() - started) * 1000)
         local_response.timing.total_ms = total_ms
         return local_response
+
+    async def chat_stream(
+        self,
+        request: ChatRequest,
+        request_id: str,
+    ) -> AsyncIterator[dict[str, object]]:
+        started = time.perf_counter()
+        prompt = "\n".join(message.content for message in request.messages)
+        self._validate_limits(request, prompt)
+        self._validate_knowledge_options(request)
+        if request.execution_mode != "local_only":
+            response = await self.chat(request, request_id)
+            yield {"event": "response.started", "request_id": request_id}
+            yield {"event": "response.delta", "delta": response.content}
+            yield {"event": "response.completed", "response": response.model_dump()}
+            return
+        if request.force_model and request.force_model not in self.settings.local_model_aliases:
+            raise OrchestrationError("INVALID_REQUEST", "Unknown model alias.")
+        knowledge_context = await self._prepare_knowledge_context(request)
+        if knowledge_context is not None:
+            yield {
+                "event": "knowledge.status",
+                "request_id": request_id,
+                "knowledge": knowledge_context.info.model_dump(),
+            }
+        if request.tools_enabled:
+            response = await self._run_local(
+                request,
+                request_id,
+                sequence=1,
+                knowledge_context=knowledge_context,
+            )
+            yield {"event": "response.started", "request_id": request_id}
+            for call in response.tools.calls:
+                yield {
+                    "event": "tool.completed",
+                    "request_id": request_id,
+                    "tool": call.model_dump(),
+                }
+            yield {"event": "response.delta", "delta": response.content}
+            yield {"event": "response.completed", "response": response.model_dump()}
+            return
+        async for event in self._run_local_stream(
+            request,
+            request_id,
+            sequence=1,
+            knowledge_context=knowledge_context,
+            request_started=started,
+        ):
+            yield event
 
     async def cloud_preview(self, request: ChatRequest) -> CloudPreviewResponse:
         prompt = "\n".join(message.content for message in request.messages)
@@ -631,6 +683,7 @@ class OrchestrationService:
         if (
             selected_alias != "local-fast"
             or request.metadata.get("client_surface") != "cli_interactive"
+            or request.metadata.get("output_profile") == "detailed"
         ):
             return messages
         return [
@@ -974,6 +1027,227 @@ class OrchestrationService:
                         "sensitivity": request.sensitivity,
                         "allow_cloud": request.allow_cloud,
                         "allow_knowledge_cloud": request.allow_knowledge_cloud,
+                        **self._knowledge_telemetry_metadata(knowledge_context),
+                    },
+                    prompt_content=prompt,
+                    response_content=provider_response.content if provider_response else None,
+                )
+            )
+
+    async def _run_local_stream(
+        self,
+        request: ChatRequest,
+        request_id: str,
+        *,
+        sequence: int,
+        knowledge_context: KnowledgeContext | None,
+        request_started: float,
+    ) -> AsyncIterator[dict[str, object]]:
+        prompt = "\n".join(message.content for message in request.messages)
+        provider_messages = self._messages_with_knowledge_context(request, knowledge_context)
+        routing_started = time.perf_counter()
+        decision = await self.route_prompt(
+            prompt,
+            request.task_type,
+            request.force_model,
+            len(request.messages),
+        )
+        routing_ms = _elapsed_ms(routing_started)
+        provider_messages = self._messages_with_local_fast_concision(
+            provider_messages,
+            request,
+            decision.selected_alias,
+        )
+        status = "success"
+        error_code: str | None = None
+        error_message: str | None = None
+        provider_response: ProviderChatResponse | None = None
+        first_token_ms: int | None = None
+        provider_started = time.perf_counter()
+        try:
+            await self._ensure_model_available(decision.selected_model)
+            yield {
+                "event": "response.started",
+                "request_id": request_id,
+                "model_alias": decision.selected_alias,
+                "model": decision.selected_model,
+            }
+            stream_method = getattr(self.provider, "chat_stream", None)
+            if stream_method is None:
+                provider_response = await self.provider.chat(
+                    ProviderChatRequest(
+                        model=decision.selected_model,
+                        messages=provider_messages,
+                        temperature=(
+                            request.temperature
+                            if "temperature" in request.model_fields_set
+                            else None
+                        ),
+                        max_tokens=request.max_tokens,
+                        num_ctx=self._local_num_ctx(decision.selected_alias, knowledge_context),
+                        keep_alive=self._local_keep_alive(decision.selected_alias),
+                    )
+                )
+                first_token_ms = _elapsed_ms(request_started)
+                yield {"event": "response.delta", "delta": provider_response.content}
+            else:
+                async for provider_event in stream_method(
+                    ProviderChatRequest(
+                        model=decision.selected_model,
+                        messages=provider_messages,
+                        temperature=(
+                            request.temperature
+                            if "temperature" in request.model_fields_set
+                            else None
+                        ),
+                        max_tokens=request.max_tokens,
+                        num_ctx=self._local_num_ctx(decision.selected_alias, knowledge_context),
+                        keep_alive=self._local_keep_alive(decision.selected_alias),
+                    )
+                ):
+                    if provider_event.type == "response.delta" and provider_event.delta:
+                        if first_token_ms is None:
+                            first_token_ms = _elapsed_ms(request_started)
+                        yield {"event": "response.delta", "delta": provider_event.delta}
+                    elif provider_event.type == "response.completed":
+                        provider_response = provider_event.response
+            if provider_response is None:
+                raise ProviderMalformedResponse("Streaming provider did not return completion")
+            provider_ms = provider_response.latency_ms
+            total_ms = _elapsed_ms(request_started)
+            attempt = AttemptInfo(
+                sequence=sequence,
+                provider="ollama",
+                model_alias=decision.selected_alias,
+                status="success",
+                latency_ms=provider_ms,
+            )
+            self._record_attempt(
+                request_id, request.execution_mode, decision, attempt, provider_response
+            )
+            response = ChatResponse(
+                request_id=request_id,
+                model_alias=decision.selected_alias,
+                model=decision.selected_model,
+                provider="ollama",
+                content=provider_response.content,
+                finish_reason=provider_response.finish_reason,
+                usage=provider_response.usage,
+                timing=Timing(
+                    total_ms=total_ms,
+                    request_total_ms=total_ms,
+                    provider_ms=provider_ms,
+                    first_token_ms=first_token_ms,
+                    provider_start_ms=int((provider_started - request_started) * 1000),
+                    routing_ms=routing_ms,
+                    retrieval_ms=(
+                        knowledge_context.info.retrieval_latency_ms if knowledge_context else None
+                    ),
+                    context_build_ms=knowledge_context.context_build_ms
+                    if knowledge_context
+                    else None,
+                    knowledge_retrieval_ms=(
+                        knowledge_context.info.retrieval_latency_ms if knowledge_context else None
+                    ),
+                    knowledge_pack_ms=knowledge_context.context_build_ms
+                    if knowledge_context
+                    else None,
+                    prompt_eval_ms=provider_response.prompt_eval_ms,
+                    generation_ms=provider_response.generation_ms,
+                    load_ms=provider_response.load_ms,
+                    provider_reported_total_ms=provider_response.provider_reported_total_ms,
+                    ollama_prompt_eval_count=provider_response.prompt_eval_count,
+                    ollama_eval_count=provider_response.eval_count,
+                    ollama_prompt_eval_duration_ms=provider_response.prompt_eval_duration_ms,
+                    ollama_eval_duration_ms=provider_response.eval_duration_ms,
+                    ollama_load_duration_ms=provider_response.load_duration_ms,
+                    ollama_total_duration_ms=provider_response.total_duration_ms,
+                ),
+                routing=RoutingInfo(
+                    complexity_score=decision.complexity_score,
+                    reason=decision.reason,
+                    forced=decision.forced,
+                    trigger="local_route",
+                ),
+                cloud=CloudInfo(
+                    used=False,
+                    attempted=False,
+                    sensitivity=request.sensitivity,
+                ),
+                knowledge=knowledge_context.info if knowledge_context else KnowledgeInfo(),
+                attempts=[attempt],
+            )
+            yield {"event": "response.completed", "response": response.model_dump()}
+        except ProviderUnavailable as exc:
+            status, error_code, error_message = "error", "OLLAMA_UNAVAILABLE", str(exc)
+            raise OrchestrationError(
+                error_code, error_message, {"model": decision.selected_model}
+            ) from exc
+        except ProviderTimeout as exc:
+            status, error_code, error_message = "error", "INFERENCE_TIMEOUT", str(exc)
+            raise OrchestrationError(
+                error_code, error_message, {"model": decision.selected_model}
+            ) from exc
+        except ProviderInferenceError as exc:
+            status, error_code, error_message = "error", "INFERENCE_FAILED", str(exc)
+            raise OrchestrationError(
+                error_code, error_message, {"model": decision.selected_model}
+            ) from exc
+        except ProviderEmptyResponse as exc:
+            code = "OUTPUT_TRUNCATED" if exc.finish_reason == "length" else "EMPTY_MODEL_RESPONSE"
+            status, error_code, error_message = "error", code, str(exc)
+            raise OrchestrationError(
+                code,
+                str(exc),
+                {"model": decision.selected_model, "finish_reason": exc.finish_reason},
+            ) from exc
+        except ProviderReasoningOutputLeak as exc:
+            status, error_code, error_message = "error", "REASONING_OUTPUT_LEAK", str(exc)
+            raise OrchestrationError(
+                error_code,
+                error_message,
+                {"model": decision.selected_model, "finish_reason": exc.finish_reason},
+            ) from exc
+        finally:
+            total_ms = _elapsed_ms(request_started)
+            self._record_telemetry(
+                TelemetryRecord(
+                    request_id=request_id,
+                    created_at=datetime.now(UTC).isoformat(),
+                    profile=self.settings.profile,
+                    task_type=request.task_type,
+                    selected_alias=decision.selected_alias,
+                    provider="ollama",
+                    model=decision.selected_model,
+                    complexity_score=decision.complexity_score,
+                    route_reason=decision.reason,
+                    forced_model=request.force_model,
+                    status=status,
+                    prompt_chars=len(prompt),
+                    message_count=len(request.messages),
+                    prompt_tokens=provider_response.usage.prompt_tokens
+                    if provider_response
+                    else None,
+                    completion_tokens=(
+                        provider_response.usage.completion_tokens if provider_response else None
+                    ),
+                    total_tokens=provider_response.usage.total_tokens
+                    if provider_response
+                    else None,
+                    provider_latency_ms=(
+                        provider_response.latency_ms if provider_response else None
+                    ),
+                    total_latency_ms=total_ms,
+                    error_code=error_code,
+                    error_message=error_message,
+                    metadata={
+                        **request.metadata,
+                        "execution_mode": request.execution_mode,
+                        "sensitivity": request.sensitivity,
+                        "allow_cloud": request.allow_cloud,
+                        "allow_knowledge_cloud": request.allow_knowledge_cloud,
+                        "stream": True,
+                        "first_token_ms": first_token_ms,
                         **self._knowledge_telemetry_metadata(knowledge_context),
                     },
                     prompt_content=prompt,

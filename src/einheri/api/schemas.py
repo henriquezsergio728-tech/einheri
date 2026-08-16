@@ -154,6 +154,8 @@ class Usage(BaseModel):
 class Timing(BaseModel):
     total_ms: int
     provider_ms: int | None = None
+    first_token_ms: int | None = None
+    provider_start_ms: int | None = None
     request_total_ms: int | None = None
     routing_ms: int | None = None
     retrieval_ms: int | None = None

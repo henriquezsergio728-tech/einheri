@@ -13,6 +13,7 @@ from einheri.providers.base import (
     ProviderHealth,
     ProviderModel,
     ProviderReasoningOutputLeak,
+    ProviderStreamEvent,
     ProviderTimeout,
     ProviderUnavailable,
 )
@@ -78,6 +79,26 @@ class FakeProvider:
             finish_reason="stop",
             usage=Usage(prompt_tokens=3, completion_tokens=4, total_tokens=7),
             latency_ms=12,
+        )
+
+    async def chat_stream(self, request: ProviderChatRequest):
+        response = await self.chat(request)
+        yield ProviderStreamEvent(type="response.started", elapsed_ms=0)
+        midpoint = max(1, len(response.content) // 2)
+        yield ProviderStreamEvent(
+            type="response.delta",
+            delta=response.content[:midpoint],
+            elapsed_ms=1,
+        )
+        yield ProviderStreamEvent(
+            type="response.delta",
+            delta=response.content[midpoint:],
+            elapsed_ms=2,
+        )
+        yield ProviderStreamEvent(
+            type="response.completed",
+            response=response,
+            elapsed_ms=response.latency_ms,
         )
 
     async def embed(self, request: ProviderEmbeddingRequest) -> ProviderEmbeddingResponse:

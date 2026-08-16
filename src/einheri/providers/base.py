@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -60,6 +61,15 @@ class ProviderChatResponse(BaseModel):
     actual_cost_usd: Decimal | None = None
     tool_calls: list[ProviderToolCall] = Field(default_factory=list)
     raw: dict[str, Any] | None = None
+
+
+class ProviderStreamEvent(BaseModel):
+    type: Literal["response.started", "response.delta", "response.completed", "response.error"]
+    delta: str | None = None
+    response: ProviderChatResponse | None = None
+    error_code: str | None = None
+    message: str | None = None
+    elapsed_ms: int | None = None
 
 
 class ProviderEmbeddingRequest(BaseModel):
@@ -153,6 +163,8 @@ class ChatProvider(Protocol):
     async def list_models(self) -> list[ProviderModel]: ...
 
     async def chat(self, request: ProviderChatRequest) -> ProviderChatResponse: ...
+
+    def chat_stream(self, request: ProviderChatRequest) -> AsyncIterator[ProviderStreamEvent]: ...
 
     async def close(self) -> None: ...
 

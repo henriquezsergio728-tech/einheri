@@ -269,6 +269,69 @@ async def test_ollama_request_includes_num_ctx_when_configured():
 
 
 @pytest.mark.asyncio
+async def test_ollama_streaming_yields_deltas_and_final_response():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["stream"] is True
+        assert payload["think"] is False
+        lines = [
+            json.dumps(
+                {
+                    "model": "qwen3:4b-instruct",
+                    "message": {"role": "assistant", "content": "hel"},
+                    "done": False,
+                }
+            ),
+            json.dumps(
+                {
+                    "model": "qwen3:4b-instruct",
+                    "message": {"role": "assistant", "content": "lo"},
+                    "done": False,
+                }
+            ),
+            json.dumps(
+                {
+                    "model": "qwen3:4b-instruct",
+                    "message": {"role": "assistant", "content": ""},
+                    "done": True,
+                    "done_reason": "stop",
+                    "prompt_eval_count": 2,
+                    "eval_count": 3,
+                    "eval_duration": 4_000_000,
+                }
+            ),
+        ]
+        return httpx.Response(200, content=("\n".join(lines) + "\n").encode())
+
+    provider = OllamaProvider("http://127.0.0.1:11434", 1)
+    provider._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://x"
+    )  # noqa: SLF001
+    events = [
+        event
+        async for event in provider.chat_stream(
+            ProviderChatRequest(
+                model="qwen3:4b-instruct",
+                messages=[ChatMessage(role="user", content="hi")],
+            )
+        )
+    ]
+
+    assert [event.type for event in events] == [
+        "response.started",
+        "response.delta",
+        "response.delta",
+        "response.completed",
+    ]
+    assert "".join(event.delta or "" for event in events) == "hello"
+    assert events[-1].response is not None
+    assert events[-1].response.content == "hello"
+    assert events[-1].response.usage.total_tokens == 5
+    assert events[-1].response.generation_ms == 4
+    await provider.close()
+
+
+@pytest.mark.asyncio
 async def test_qwen3_instruct_preserves_user_system_message_without_directive():
     async def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
