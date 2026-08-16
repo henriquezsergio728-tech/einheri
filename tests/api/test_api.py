@@ -97,6 +97,21 @@ async def test_ready_failure_when_model_missing(settings):
 
 
 @pytest.mark.asyncio
+async def test_ready_degraded_when_provider_down_but_database_writable(settings):
+    async with httpx.AsyncClient(
+        transport=transport(settings, FakeProvider(reachable=False)),
+        base_url="http://test",
+    ) as client:
+        response = await client.get("/ready")
+    assert response.status_code == 503
+    body = response.json()
+    assert body["service"] == "einheri"
+    assert body["status"] == "degraded"
+    assert body["database"]["writable"] is True
+    assert body["ollama"]["reachable"] is False
+
+
+@pytest.mark.asyncio
 async def test_models(settings):
     async with httpx.AsyncClient(transport=transport(settings), base_url="http://test") as client:
         response = await client.get("/v1/models")

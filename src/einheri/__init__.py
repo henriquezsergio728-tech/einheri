@@ -1,3 +1,5 @@
-"""Einheri Phase 1."""
+"""Einheri."""
 
-__version__ = "0.1.0"
+from einheri.version import get_version
+
+__version__ = get_version()

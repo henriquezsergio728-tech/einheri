@@ -172,6 +172,34 @@ class KnowledgeRepository:
             ).fetchall()
         return {row["canonical_uri"] for row in rows}
 
+    def source_hashes(self, collection_id: str) -> dict[str, dict[str, Any]]:
+        with connect(self.database_path) as connection:
+            rows = connection.execute(
+                """
+                SELECT canonical_uri, display_name, content_hash, indexed_at, metadata_json
+                FROM knowledge_sources
+                WHERE collection_id = ? AND missing = 0
+                """,
+                (collection_id,),
+            ).fetchall()
+        return {
+            row["canonical_uri"]: {
+                "display_name": row["display_name"],
+                "content_hash": row["content_hash"],
+                "indexed_at": row["indexed_at"],
+                "metadata": json.loads(row["metadata_json"] or "{}"),
+            }
+            for row in rows
+        }
+
+    def source_roots(self, collection_id: str) -> list[str]:
+        roots = []
+        for source in self.source_hashes(collection_id).values():
+            root = source["metadata"].get("root")
+            if isinstance(root, str) and root not in roots:
+                roots.append(root)
+        return roots
+
     def mark_sources_missing(self, collection_id: str, canonical_uris: set[str]) -> int:
         if not canonical_uris:
             return 0

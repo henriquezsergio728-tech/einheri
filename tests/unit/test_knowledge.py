@@ -148,6 +148,80 @@ async def test_indexing_idempotent_changed_and_deleted_sources(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_freshness_detects_add_modify_delete_without_embeddings(tmp_path):
+    settings = _settings(tmp_path)
+    provider = FakeProvider()
+    service = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    service.create_collection("fresh")
+    docs = tmp_path / "fresh"
+    docs.mkdir()
+    note = docs / "note.md"
+    note.write_text("SKALD-681 is indexed.\n", encoding="utf-8")
+    await service.index_path("fresh", docs)
+    provider.embedding_requests.clear()
+
+    assert service.freshness("fresh", docs)["state"] == "FRESH"
+    assert provider.embedding_requests == []
+
+    note.write_text("SKALD-682 is modified.\n", encoding="utf-8")
+    modified = service.freshness("fresh", docs)
+    assert modified["state"] == "STALE"
+    assert modified["modified"] == [note.as_posix()]
+    assert provider.embedding_requests == []
+
+    extra = docs / "extra.md"
+    extra.write_text("new file\n", encoding="utf-8")
+    added = service.freshness("fresh", docs)
+    assert added["state"] == "STALE"
+    assert extra.as_posix() in added["added"]
+    assert provider.embedding_requests == []
+
+    note.unlink()
+    deleted = service.freshness("fresh", docs)
+    assert deleted["state"] == "STALE"
+    assert note.as_posix() in deleted["deleted"]
+    assert provider.embedding_requests == []
+
+
+@pytest.mark.asyncio
+async def test_refresh_updates_stale_sources_and_failed_refresh_stays_stale(tmp_path):
+    settings = _settings(tmp_path)
+    provider = FakeProvider()
+    service = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    service.create_collection("refresh")
+    docs = tmp_path / "refresh"
+    docs.mkdir()
+    note = docs / "note.md"
+    note.write_text("SKALD-681 before refresh.\n", encoding="utf-8")
+    await service.index_path("refresh", docs)
+
+    note.write_text("SKALD-682 after refresh.\n", encoding="utf-8")
+    assert service.freshness("refresh", docs)["state"] == "STALE"
+    await service.index_path("refresh", docs)
+    assert service.freshness("refresh", docs)["state"] == "FRESH"
+    results = await service.search("refresh", "SKALD-682", top_k=3, mode="lexical")
+    assert results and "SKALD-682" in results[0].text
+
+    failing = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        FakeProvider(reachable=False),
+    )
+    note.write_text("SKALD-683 failed refresh.\n", encoding="utf-8")
+    with pytest.raises(OrchestrationError):
+        await failing.index_path("refresh", docs)
+    assert failing.freshness("refresh", docs)["state"] == "STALE"
+
+
+@pytest.mark.asyncio
 async def test_fts_synchronizes_create_update_delete_and_collection_delete(tmp_path):
     settings = _settings(tmp_path)
     service = KnowledgeService(

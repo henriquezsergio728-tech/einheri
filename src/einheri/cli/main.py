@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import socket
 import subprocess
 import time
 from collections.abc import Callable
@@ -13,9 +14,10 @@ from typing import Annotated
 from urllib.parse import urlparse
 
 import typer
+from pydantic import ValidationError
 
 from einheri.api.schemas import ChatMessage, ChatRequest, KnowledgeRequest
-from einheri.config import Settings, load_settings
+from einheri.config import OfflinePolicyViolation, Settings, load_settings
 from einheri.git_inspection import GitAdapter
 from einheri.orchestration.router import DeterministicRouter
 from einheri.orchestration.service import OrchestrationError, OrchestrationService
@@ -34,6 +36,7 @@ from einheri.storage.workspace import Workspace, WorkspaceRepository
 from einheri.tools.executor import ToolExecutor
 from einheri.tools.models import MutationPreview, ToolExecutionContext, ToolInvocation
 from einheri.tools.policy import ToolPolicy
+from einheri.version import get_version
 
 app = typer.Typer(help="Einheri local-first CLI.")
 knowledge_app = typer.Typer(help="Project-scoped local knowledge commands.")
@@ -66,6 +69,29 @@ INTERACTIVE_GROUNDED_CONTEXT_CHARS = 4000
 INTERACTIVE_GROUNDED_MAX_CHUNKS_PER_SOURCE = 1
 INTERACTIVE_GROUNDED_MAX_TOKENS = 384
 PLAIN_LOCAL_MAX_TOKENS = 256
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"einheri {get_version()}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            callback=_version_callback,
+            is_eager=True,
+            help="Show the Einheri package version and exit.",
+        ),
+    ] = False,
+) -> None:
+    """Einheri local-first CLI."""
+    _ = version
 
 
 def _print_inference_timeout_guidance(
@@ -284,6 +310,21 @@ def _response_metrics(response) -> dict:
 
 def _workspace_repo(settings: Settings) -> WorkspaceRepository:
     return WorkspaceRepository(settings.storage.database_path)
+
+
+def _loopback_host(host: str) -> bool:
+    return host in LOOPBACK_HOSTS
+
+
+def _preflight_bind(host: str, port: int) -> str | None:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+    except OSError as exc:
+        return str(exc)
+    return None
 
 
 def _invocation_cwd(explicit: str | None = None) -> Path:
@@ -599,6 +640,54 @@ async def _run_workspace_index(
         raise
     finally:
         await provider.close()
+
+
+@app.command()
+def serve(
+    host: Annotated[str | None, typer.Option("--host")] = None,
+    port: Annotated[int | None, typer.Option("--port", min=1, max=65535)] = None,
+) -> None:
+    """Run the foreground Einheri native API server."""
+    try:
+        settings = load_settings()
+    except (ValidationError, OfflinePolicyViolation, ValueError) as exc:
+        typer.echo(f"config error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    bind_host = host or settings.host
+    bind_port = port or settings.port
+    if not _loopback_host(bind_host):
+        typer.echo(
+            "refusing non-loopback native API bind in Phase 6B; use 127.0.0.1, localhost, or ::1",
+            err=True,
+        )
+        raise typer.Exit(2)
+    paths = default_paths()
+    paths.config_dir.mkdir(parents=True, exist_ok=True)
+    paths.data_dir.mkdir(parents=True, exist_ok=True)
+    paths.cache_dir.mkdir(parents=True, exist_ok=True)
+    if not check_writable(settings.storage.database_path):
+        typer.echo(f"database is not writable: {settings.storage.database_path}", err=True)
+        raise typer.Exit(1)
+    if bind_error := _preflight_bind(bind_host, bind_port):
+        typer.echo(f"port unavailable: {bind_host}:{bind_port} ({bind_error})", err=True)
+        raise typer.Exit(1)
+
+    config_path = Path(os.environ.get("EINHERI_CONFIG", paths.config_file))
+    typer.echo(f"service: einheri {get_version()}", err=True)
+    typer.echo(f"bind: http://{bind_host}:{bind_port}", err=True)
+    typer.echo(f"profile: {settings.profile}", err=True)
+    typer.echo(f"config: {config_path}", err=True)
+    typer.echo(f"database: {settings.storage.database_path}", err=True)
+
+    import uvicorn
+
+    uvicorn.run(
+        "einheri.main:create_app",
+        factory=True,
+        host=bind_host,
+        port=bind_port,
+        log_level=settings.log_level.lower(),
+    )
 
 
 @app.command()
@@ -1866,6 +1955,35 @@ def ask(
             selected_knowledge = knowledge
             if workspace is not None and not no_knowledge:
                 selected_knowledge = [workspace.collection_id]
+                freshness_service, freshness_provider = _new_knowledge_service(settings)
+                try:
+                    freshness = freshness_service.freshness(
+                        workspace.collection_id,
+                        workspace.canonical_root,
+                    )
+                finally:
+                    await freshness_provider.close()
+                if freshness["state"] in {"STALE", "ERROR"}:
+                    _print_json(
+                        {
+                            "error": {
+                                "code": "KNOWLEDGE_STALE",
+                                "message": (
+                                    "Workspace knowledge is not fresh. "
+                                    "Run `ein knowledge refresh "
+                                    f"{workspace.collection_id} {workspace.canonical_root}` "
+                                    "or `ein index` before grounded ask."
+                                ),
+                                "request_id": "cli",
+                                "details": {
+                                    "workspace_id": workspace.workspace_id,
+                                    "collection_id": workspace.collection_id,
+                                    "freshness": freshness,
+                                },
+                            }
+                        }
+                    )
+                    return 1
             knowledge_request = (
                 KnowledgeRequest(
                     collections=selected_knowledge,
@@ -2537,9 +2655,61 @@ def knowledge_index(
     raise typer.Exit(asyncio.run(run()))
 
 
+@knowledge_app.command("refresh")
+def knowledge_refresh(
+    collection: Annotated[str, typer.Argument(help="Collection name or ID.")],
+    path: Annotated[str | None, typer.Argument(help="File or directory to refresh.")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Refresh changed local sources for a collection."""
+
+    async def run() -> int:
+        settings = load_settings()
+        service, provider = await _knowledge_service(settings)
+        try:
+            target = path
+            if target is None:
+                collection_id = service.get_collection(collection).collection_id
+                roots = service.repository.source_roots(collection_id)
+                if not roots:
+                    typer.echo("No indexed source root is recorded for this collection.", err=True)
+                    return 1
+                if len(roots) > 1:
+                    typer.echo(
+                        "Multiple indexed roots are recorded; pass the source path explicitly.",
+                        err=True,
+                    )
+                    return 1
+                target = roots[0]
+            before = service.freshness(collection, target)
+            result = await service.index_path(collection, target)
+            after = service.freshness(collection, target)
+        except OrchestrationError as exc:
+            _print_json(
+                {"error": {"code": exc.code, "message": exc.message, "details": exc.details}}
+            )
+            return 1
+        finally:
+            await provider.close()
+        data = {"before": before, "refresh": result, "after": after}
+        if as_json:
+            _print_json(data)
+        else:
+            typer.echo(f"before: {before['state']}")
+            typer.echo(
+                f"indexed={result['documents_indexed']} unchanged={result['files_unchanged']} "
+                f"deleted={result['documents_deleted']} chunks={result['chunks_created']}"
+            )
+            typer.echo(f"after: {after['state']}")
+        return 0 if after["state"] == "FRESH" else 1
+
+    raise typer.Exit(asyncio.run(run()))
+
+
 @knowledge_app.command("status")
 def knowledge_status(
     collection: Annotated[str, typer.Argument(help="Collection name or ID.")],
+    path: Annotated[str | None, typer.Option("--path")] = None,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Show collection status."""
@@ -2547,6 +2717,8 @@ def knowledge_status(
     service, provider = _new_knowledge_service(settings)
     try:
         data = service.status(collection)
+        if path is not None:
+            data["freshness"] = service.freshness(collection, path)
     except OrchestrationError as exc:
         _print_json({"error": {"code": exc.code, "message": exc.message, "details": exc.details}})
         raise typer.Exit(1) from exc
@@ -2557,6 +2729,9 @@ def knowledge_status(
     else:
         typer.echo(f"{data['name']}: documents={data['documents']} chunks={data['chunks']}")
         typer.echo(f"embedding_dimension: {data['embedding_dimension']}")
+        typer.echo(f"freshness: {data['freshness']['state']}")
+        if data["freshness"]["state"] != "FRESH":
+            typer.echo(data["freshness"]["summary"])
 
 
 @knowledge_app.command("search")

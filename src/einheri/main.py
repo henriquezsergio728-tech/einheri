@@ -46,6 +46,7 @@ from einheri.storage.workspace import WorkspaceRepository
 from einheri.tools.builtins import build_tool_registry
 from einheri.tools.executor import ToolExecutor
 from einheri.tools.policy import ToolPolicy
+from einheri.version import get_version
 
 
 def create_app() -> FastAPI:
@@ -103,13 +104,13 @@ def create_app() -> FastAPI:
         if cloud_provider is not None:
             await cloud_provider.close()
 
-    api = FastAPI(title="Einheri", version="0.1.0", lifespan=lifespan)
+    api = FastAPI(title="Einheri", version=get_version(), lifespan=lifespan)
     _install_routes(api)
     return api
 
 
 def create_test_app(settings, provider, cloud_provider=None) -> FastAPI:
-    api = FastAPI(title="Einheri", version="0.1.0")
+    api = FastAPI(title="Einheri", version=get_version())
     telemetry = TelemetryRepository(settings.storage.database_path, settings.storage.log_content)
     api.state.settings = settings
     api.state.provider = provider

@@ -272,6 +272,7 @@ class HealthResponse(BaseModel):
     status: Literal["ok"]
     service: Literal["einheri"]
     profile: Literal["offline", "hybrid"]
+    version: str
 
 
 class OllamaReady(BaseModel):
@@ -296,7 +297,9 @@ class KnowledgeReady(BaseModel):
 
 class ReadyResponse(BaseModel):
     status: Literal["ready", "degraded", "not_ready"]
+    service: Literal["einheri"]
     profile: Literal["offline", "hybrid"]
+    version: str
     ollama: OllamaReady
     cloud: CloudReady
     database: DatabaseReady

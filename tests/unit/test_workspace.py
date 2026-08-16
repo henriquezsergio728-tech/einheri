@@ -383,3 +383,40 @@ def test_init_adopts_existing_collection_without_reembedding(monkeypatch, tmp_pa
     assert workspace_status["last_run"]["status"] == "completed"
     assert workspace_status["last_run"]["files_unchanged"] == 1
     assert workspace_status["last_run"]["embedding_batches"] == 0
+
+
+def test_grounded_ask_refuses_stale_workspace_knowledge(monkeypatch, tmp_path):
+    settings = _settings(tmp_path)
+    provider = FakeProvider()
+    repository = KnowledgeRepository(settings.storage.database_path)
+    service = KnowledgeService(settings, repository, provider)
+    collection = service.create_collection("stale-ask")
+    root = tmp_path / "stale-ask"
+    root.mkdir()
+    note = root / "note.md"
+    note.write_text("SKALD-681 original.\n", encoding="utf-8")
+    asyncio.run(service.index_path("stale-ask", root))
+    WorkspaceRepository(settings.storage.database_path).create_workspace(
+        name="stale-ask",
+        canonical_root=root,
+        collection_id=collection.collection_id,
+    )
+    note.write_text("SKALD-682 changed.\n", encoding="utf-8")
+
+    class Provider:
+        async def close(self):
+            return None
+
+    def fake_new_knowledge_service(_settings):
+        return service, Provider()
+
+    monkeypatch.setattr(cli_main, "load_settings", lambda: settings)
+    monkeypatch.setattr(cli_main, "_new_knowledge_service", fake_new_knowledge_service)
+    monkeypatch.setenv("EINHERI_INVOKE_CWD", str(root))
+
+    result = CliRunner().invoke(cli_main.app, ["ask", "What is the token?", "--json"])
+
+    assert result.exit_code == 1
+    assert "KNOWLEDGE_STALE" in result.output
+    assert "ein index" in result.output
+    assert "SKALD-682" not in result.output

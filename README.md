@@ -11,6 +11,35 @@ Phase 1 routes requests between two local Ollama models. Phase 2 adds an optiona
 
 The orchestrator, routing policy, logging, telemetry, and interfaces are the product. Ollama models are replaceable local providers.
 
+## Standalone Runtime
+
+Einheri uses standalone XDG state by default:
+
+- config: `~/.config/einheri/config.yaml`
+- data: `~/.local/share/einheri/einheri.db`
+- cache: `~/.cache/einheri`
+
+Run the native API in the foreground:
+
+```bash
+uv run ein serve --host 127.0.0.1 --port 8090
+```
+
+`/health` is cheap liveness and does not require Ollama. `/ready` reports SQLite writability,
+local model availability, cloud gateway state when enabled, and knowledge embedding
+availability. If SQLite is healthy but Ollama is unavailable, the service can still start
+and reports degraded readiness instead of waiting indefinitely.
+
+Workspace knowledge can be checked and refreshed explicitly:
+
+```bash
+uv run ein knowledge status <collection> --json
+uv run ein knowledge refresh <collection> <path>
+```
+
+Grounded workspace asks do not silently refresh stale knowledge. If source files changed,
+run `uv run ein index` or `uv run ein knowledge refresh ...` first.
+
 ## Architecture
 
 ```text

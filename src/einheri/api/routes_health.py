@@ -9,6 +9,7 @@ from einheri.api.schemas import HealthResponse, ReadyResponse
 from einheri.config import SERVICE_NAME, Settings
 from einheri.providers.base import ChatProvider
 from einheri.storage.database import check_writable
+from einheri.version import get_version
 
 router = APIRouter()
 
@@ -29,7 +30,12 @@ async def get_cloud_provider_dependency() -> ChatProvider | None:
 async def health(
     settings: Annotated[Settings, Depends(get_settings_dependency)],
 ) -> HealthResponse:
-    return HealthResponse(status="ok", service=SERVICE_NAME, profile=settings.profile)
+    return HealthResponse(
+        status="ok",
+        service=SERVICE_NAME,
+        profile=settings.profile,
+        version=get_version(),
+    )
 
 
 @router.get("/ready", response_model=ReadyResponse)
@@ -46,7 +52,8 @@ async def ready(
         settings.models.lightweight: settings.models.lightweight in available,
         settings.models.general: settings.models.general in available,
     }
-    local_ready = db_writable and provider_health.reachable and all(model_map.values())
+    local_models_ready = provider_health.reachable and all(model_map.values())
+    local_ready = db_writable and local_models_ready
     cloud_ready = None
     if settings.profile == "hybrid" and settings.cloud.enabled:
         cloud_health = await cloud_provider.health() if cloud_provider is not None else None
@@ -58,12 +65,19 @@ async def ready(
     }
     if not local_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    ready_status = "ready" if local_ready else "not_ready"
+    if local_ready:
+        ready_status = "ready"
+    elif db_writable and not provider_health.reachable:
+        ready_status = "degraded"
+    else:
+        ready_status = "not_ready"
     if local_ready and settings.profile == "hybrid" and settings.cloud.enabled and not cloud_ready:
         ready_status = "degraded"
     return ReadyResponse(
         status=ready_status,
+        service=SERVICE_NAME,
         profile=settings.profile,
+        version=get_version(),
         ollama={"reachable": provider_health.reachable, "models": model_map},
         cloud={"enabled": settings.cloud.enabled, "gateway_reachable": cloud_ready},
         database={"writable": db_writable},

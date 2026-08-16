@@ -387,6 +387,18 @@ class OrchestrationService:
         try:
             for collection_ref in request.knowledge.collections:
                 collection = self.knowledge_service.get_collection(collection_ref)
+                if hasattr(self.knowledge_service, "freshness"):
+                    freshness = self.knowledge_service.freshness(collection_ref)
+                    if freshness["state"] in {"STALE", "ERROR"}:
+                        raise OrchestrationError(
+                            "KNOWLEDGE_RETRIEVAL_FAILED",
+                            "Knowledge collection is not fresh; refresh it before grounded ask.",
+                            {
+                                "collection": collection_ref,
+                                "freshness": freshness,
+                                "next_action": f"ein knowledge refresh {collection_ref}",
+                            },
+                        )
                 collections.append(collection)
                 results.extend(
                     await self.knowledge_service.search(

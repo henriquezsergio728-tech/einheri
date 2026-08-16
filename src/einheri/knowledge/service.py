@@ -77,12 +77,94 @@ class KnowledgeService:
 
     def status(self, collection: str) -> dict[str, Any]:
         self._require_enabled()
-        return self.repository.status(self.get_collection(collection).collection_id)
+        item = self.get_collection(collection)
+        data = self.repository.status(item.collection_id)
+        roots = self.repository.source_roots(item.collection_id)
+        if roots:
+            data["freshness"] = self.freshness(collection)
+        else:
+            data["freshness"] = {
+                "state": "UNINDEXED",
+                "summary": "No indexed filesystem sources are recorded.",
+                "roots": [],
+                "added": [],
+                "modified": [],
+                "deleted": [],
+                "errors": [],
+            }
+        return data
 
     def source_status(self, collection: str, path: Path | str) -> dict[str, Any]:
         self._require_enabled()
         item = self.get_collection(collection)
         return self.repository.source_status(item.collection_id, Path(path))
+
+    def freshness(self, collection: str, path: Path | str | None = None) -> dict[str, Any]:
+        self._require_enabled()
+        item = self.get_collection(collection)
+        indexed = self.repository.source_hashes(item.collection_id)
+        roots = (
+            [Path(path)]
+            if path is not None
+            else [Path(root) for root in self.repository.source_roots(item.collection_id)]
+        )
+        if not roots:
+            return {
+                "state": "UNINDEXED",
+                "summary": "No indexed filesystem sources are recorded.",
+                "roots": [],
+                "added": [],
+                "modified": [],
+                "deleted": [],
+                "errors": [],
+            }
+        added: list[str] = []
+        modified: list[str] = []
+        errors: list[str] = []
+        seen: set[str] = set()
+        for root in roots:
+            try:
+                _, documents, counts = discover_documents(
+                    root,
+                    ignore_patterns=self.settings.knowledge.ignore_patterns,
+                    secret_patterns=self.settings.knowledge.secret_patterns,
+                )
+            except SourceSecurityError as exc:
+                errors.append(str(exc))
+                continue
+            if counts.get("errors", 0):
+                errors.append(f"{root}: {counts['errors']} source files could not be read")
+            for document in documents:
+                uri = document.path.as_posix()
+                seen.add(uri)
+                stored = indexed.get(uri)
+                if stored is None:
+                    added.append(uri)
+                elif stored["content_hash"] != document.content_hash:
+                    modified.append(uri)
+        indexed_under_roots = {
+            uri
+            for uri in indexed
+            if any(_is_under(Path(uri), root.expanduser().resolve()) for root in roots)
+        }
+        deleted = sorted(indexed_under_roots - seen)
+        if errors:
+            state = "ERROR"
+        elif added or modified or deleted:
+            state = "STALE"
+        elif indexed:
+            state = "FRESH"
+        else:
+            state = "UNINDEXED"
+        return {
+            "state": state,
+            "summary": _freshness_summary(state, added, modified, deleted, errors),
+            "roots": [root.expanduser().resolve().as_posix() for root in roots],
+            "added": sorted(added),
+            "modified": sorted(modified),
+            "deleted": deleted,
+            "errors": errors,
+        }
 
     async def index_path(
         self,
@@ -340,3 +422,25 @@ def _batches(items: list[Any], size: int) -> list[list[Any]]:
 def _emit(callback: Callable[[dict[str, Any]], None] | None, event: dict[str, Any]) -> None:
     if callback is not None:
         callback(event)
+
+
+def _is_under(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _freshness_summary(
+    state: str,
+    added: list[str],
+    modified: list[str],
+    deleted: list[str],
+    errors: list[str],
+) -> str:
+    if state == "FRESH":
+        return "Knowledge sources match the indexed hashes."
+    if state == "UNINDEXED":
+        return "No indexed filesystem sources are recorded."
+    if state == "ERROR":
+        return f"Freshness check failed for {len(errors)} source root(s)."
+    return (
+        f"Knowledge is stale: added={len(added)} modified={len(modified)} deleted={len(deleted)}."
+    )
