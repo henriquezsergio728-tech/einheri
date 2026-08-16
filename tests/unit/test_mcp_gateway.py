@@ -15,6 +15,7 @@ from einheri.mcp_gateway.configuration import (
     McpConfigurationError,
     McpConfigurationService,
 )
+from einheri.mcp_gateway.session_manager import McpSessionManager
 from einheri.mcp_gateway.tools import import_mcp_tools
 from einheri.orchestration.service import OrchestrationService
 from einheri.providers.base import ProviderChatRequest, ProviderChatResponse, ProviderToolCall
@@ -107,6 +108,36 @@ async def _persistent_registry(settings: Settings, provider: FakeProvider):
     )
     await import_mcp_tools(settings, registry)
     return registry
+
+
+async def _persistent_registry_with_manager(
+    settings: Settings,
+    provider: FakeProvider,
+    manager: McpSessionManager,
+):
+    knowledge = KnowledgeService(
+        settings,
+        KnowledgeRepository(settings.storage.database_path),
+        provider,
+    )
+    registry = build_tool_registry(
+        settings,
+        WorkspaceRepository(settings.storage.database_path),
+        knowledge,
+        provider,
+    )
+    await import_mcp_tools(settings, registry, manager)
+    return registry
+
+
+def _mcp_context(tmp_path: Path) -> ToolExecutionContext:
+    return ToolExecutionContext(
+        request_id="req-mcp-runtime",
+        tool_call_id="mcp-call-runtime",
+        sensitivity="private",
+        execution_mode="local_only",
+        caller_cwd=tmp_path,
+    )
 
 
 def test_mcp_config_rejects_remote_urls_and_duplicates(tmp_path):
@@ -275,6 +306,288 @@ async def test_persistent_mcp_direct_execution_uses_cached_schema(tmp_path):
 
     assert result.status.value == "succeeded"
     assert result.content["content"][0]["text"] == "95"
+
+
+@pytest.mark.asyncio
+async def test_persistent_mcp_runtime_reuses_owned_session(tmp_path):
+    settings = _persistent_settings(tmp_path)
+    service = McpConfigurationService(settings)
+    service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
+    await service.refresh("demo")
+    service.allow_tool("demo", "add", "READ_ONLY")
+    service.set_enabled("demo", True)
+    manager = McpSessionManager(settings)
+    try:
+        registry = await _persistent_registry_with_manager(settings, FakeProvider(), manager)
+        executor = ToolExecutor(
+            registry,
+            ToolPolicy(),
+            ToolExecutionRepository(settings.storage.database_path),
+            timeout_seconds=settings.tools.timeout_seconds,
+            result_max_chars=settings.tools.result_max_chars,
+        )
+
+        first = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-one",
+                name="mcp.demo.add",
+                arguments={"a": 37, "b": 58},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+        second = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-two",
+                name="mcp.demo.add",
+                arguments={"a": 1, "b": 2},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+        metrics = manager.metrics_snapshot()
+    finally:
+        await manager.close()
+    closed_metrics = manager.metrics_snapshot()
+
+    assert first.status.value == "succeeded"
+    assert first.content["content"][0]["text"] == "95"
+    assert second.status.value == "succeeded"
+    assert second.content["content"][0]["text"] == "3"
+    assert metrics["mcp_session_creations_total"] == 1
+    assert metrics["mcp_session_reuses_total"] == 1
+    assert metrics["mcp_active_sessions"] == 1
+    assert closed_metrics["mcp_active_sessions"] == 0
+
+
+@pytest.mark.asyncio
+async def test_persistent_mcp_runtime_rechecks_policy_before_reuse(tmp_path):
+    settings = _persistent_settings(tmp_path)
+    service = McpConfigurationService(settings)
+    service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
+    await service.refresh("demo")
+    service.allow_tool("demo", "add", "READ_ONLY")
+    service.set_enabled("demo", True)
+    manager = McpSessionManager(settings)
+    try:
+        registry = await _persistent_registry_with_manager(settings, FakeProvider(), manager)
+        executor = ToolExecutor(
+            registry,
+            ToolPolicy(),
+            ToolExecutionRepository(settings.storage.database_path),
+            timeout_seconds=settings.tools.timeout_seconds,
+            result_max_chars=settings.tools.result_max_chars,
+        )
+        allowed = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-allowed",
+                name="mcp.demo.add",
+                arguments={"a": 1, "b": 2},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+
+        service.deny_tool("demo", "add")
+        denied = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-denied",
+                name="mcp.demo.add",
+                arguments={"a": 3, "b": 4},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+        metrics = manager.metrics_snapshot()
+    finally:
+        await manager.close()
+
+    assert allowed.status.value == "succeeded"
+    assert denied.status.value == "denied"
+    assert denied.error_code == "MCP_TOOL_NOT_ALLOWED"
+    assert metrics["mcp_session_creations_total"] == 1
+    assert metrics["mcp_session_reuses_total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_persistent_mcp_runtime_reconnects_when_env_config_changes(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setenv("MCP_TEST_CALL_SLEEP", "")
+    settings = _persistent_settings(tmp_path)
+    service = McpConfigurationService(settings)
+    service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
+    service.set_env_ref("demo", "MCP_DEMO_CALL_SLEEP", "MCP_TEST_CALL_SLEEP")
+    await service.refresh("demo")
+    service.allow_tool("demo", "add", "READ_ONLY")
+    service.set_enabled("demo", True)
+    manager = McpSessionManager(settings)
+    try:
+        registry = await _persistent_registry_with_manager(settings, FakeProvider(), manager)
+        executor = ToolExecutor(
+            registry,
+            ToolPolicy(),
+            ToolExecutionRepository(settings.storage.database_path),
+            timeout_seconds=settings.tools.timeout_seconds,
+            result_max_chars=settings.tools.result_max_chars,
+        )
+        first = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-before-env-change",
+                name="mcp.demo.add",
+                arguments={"a": 1, "b": 2},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+
+        monkeypatch.setenv("MCP_TEST_CALL_SLEEP", "0")
+        second = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-after-env-change",
+                name="mcp.demo.add",
+                arguments={"a": 3, "b": 4},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+        metrics = manager.metrics_snapshot()
+    finally:
+        await manager.close()
+
+    assert first.status.value == "succeeded"
+    assert second.status.value == "succeeded"
+    assert metrics["mcp_session_creations_total"] == 2
+    assert metrics["mcp_reconnects_total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_persistent_mcp_runtime_disable_blocks_live_session(tmp_path):
+    settings = _persistent_settings(tmp_path)
+    service = McpConfigurationService(settings)
+    service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
+    await service.refresh("demo")
+    service.allow_tool("demo", "add", "READ_ONLY")
+    service.set_enabled("demo", True)
+    manager = McpSessionManager(settings)
+    try:
+        registry = await _persistent_registry_with_manager(settings, FakeProvider(), manager)
+        executor = ToolExecutor(
+            registry,
+            ToolPolicy(),
+            ToolExecutionRepository(settings.storage.database_path),
+            timeout_seconds=settings.tools.timeout_seconds,
+            result_max_chars=settings.tools.result_max_chars,
+        )
+        allowed = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-before-disable",
+                name="mcp.demo.add",
+                arguments={"a": 1, "b": 2},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+
+        service.set_enabled("demo", False)
+        disabled = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-disabled",
+                name="mcp.demo.add",
+                arguments={"a": 3, "b": 4},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+        service.set_enabled("demo", True)
+        reenabled = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-reenabled",
+                name="mcp.demo.add",
+                arguments={"a": 5, "b": 6},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+        metrics = manager.metrics_snapshot()
+    finally:
+        await manager.close()
+
+    assert allowed.status.value == "succeeded"
+    assert disabled.status.value == "denied"
+    assert disabled.error_code == "MCP_SERVER_DISABLED"
+    assert reenabled.status.value == "succeeded"
+    assert reenabled.content["content"][0]["text"] == "11"
+    assert metrics["mcp_session_creations_total"] == 1
+    assert metrics["mcp_session_reuses_total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_persistent_mcp_runtime_recovers_after_failed_reconnect(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setenv("MCP_TEST_EXIT", "")
+    settings = _persistent_settings(tmp_path)
+    service = McpConfigurationService(settings)
+    service.add_server("demo", _python_command(), _server_args(), _project_root().as_posix())
+    service.set_env_ref("demo", "MCP_DEMO_EXIT", "MCP_TEST_EXIT")
+    await service.refresh("demo")
+    service.allow_tool("demo", "add", "READ_ONLY")
+    service.set_enabled("demo", True)
+    manager = McpSessionManager(settings)
+    try:
+        registry = await _persistent_registry_with_manager(settings, FakeProvider(), manager)
+        executor = ToolExecutor(
+            registry,
+            ToolPolicy(),
+            ToolExecutionRepository(settings.storage.database_path),
+            timeout_seconds=settings.tools.timeout_seconds,
+            result_max_chars=settings.tools.result_max_chars,
+        )
+        first = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-before-failure",
+                name="mcp.demo.add",
+                arguments={"a": 1, "b": 2},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+
+        monkeypatch.setenv("MCP_TEST_EXIT", "1")
+        failed = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-failed-reconnect",
+                name="mcp.demo.add",
+                arguments={"a": 3, "b": 4},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+        monkeypatch.setenv("MCP_TEST_EXIT", "")
+        recovered = await executor.execute(
+            ToolInvocation(
+                tool_call_id="mcp-add-after-failure",
+                name="mcp.demo.add",
+                arguments={"a": 5, "b": 6},
+            ),
+            _mcp_context(tmp_path),
+            tools_enabled=True,
+        )
+        metrics = manager.metrics_snapshot()
+    finally:
+        await manager.close()
+
+    assert first.status.value == "succeeded"
+    assert failed.status.value == "failed"
+    assert failed.error_code == "MCP_PROCESS_FAILED"
+    assert recovered.status.value == "succeeded"
+    assert recovered.content["content"][0]["text"] == "11"
+    assert metrics["mcp_session_creations_total"] == 3
+    assert metrics["mcp_reconnects_total"] == 2
+    assert metrics["mcp_session_failures_total"] == 1
 
 
 @pytest.mark.asyncio

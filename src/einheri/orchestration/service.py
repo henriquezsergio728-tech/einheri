@@ -155,6 +155,7 @@ class OrchestrationService:
         knowledge_service=None,
         tool_executor: ToolExecutor | None = None,
         approval_handler=None,
+        mcp_session_manager=None,
     ) -> None:
         self.settings = settings
         self.provider = provider
@@ -165,6 +166,7 @@ class OrchestrationService:
         self.router = DeterministicRouter(settings)
         self.tool_executor = tool_executor
         self.approval_handler = approval_handler
+        self.mcp_session_manager = mcp_session_manager
         self._budget_blocked_aliases: set[str] = set()
         self._model_semaphore = asyncio.BoundedSemaphore(
             settings.operations.max_concurrent_model_requests
@@ -263,12 +265,15 @@ class OrchestrationService:
             self._model_semaphore.release()
 
     def metrics_snapshot(self) -> dict[str, int]:
-        return {
+        snapshot = {
             "requests_total": self._requests_total,
             "requests_in_flight": self._active_model_requests,
             "model_concurrency_limit": self.settings.operations.max_concurrent_model_requests,
             "backpressure_rejections_total": self._backpressure_rejections_total,
         }
+        if self.mcp_session_manager is not None:
+            snapshot.update(self.mcp_session_manager.metrics_snapshot())
+        return snapshot
 
     async def _provider_chat_with_capacity(
         self,
@@ -282,9 +287,15 @@ class OrchestrationService:
         stream_method,
         request: ProviderChatRequest,
     ):
-        async with self._model_capacity():
-            async for event in stream_method(request):
-                yield event
+        upstream = stream_method(request)
+        try:
+            async with self._model_capacity():
+                async for event in upstream:
+                    yield event
+        finally:
+            close = getattr(upstream, "aclose", None)
+            if close is not None:
+                await close()
 
     async def chat(self, request: ChatRequest, request_id: str) -> ChatResponse:
         self._requests_total += 1
@@ -1256,7 +1267,7 @@ class OrchestrationService:
                 first_token_ms = _elapsed_ms(request_started)
                 yield {"event": "response.delta", "delta": provider_response.content}
             else:
-                async for provider_event in self._provider_stream_with_capacity(
+                provider_stream = self._provider_stream_with_capacity(
                     stream_method,
                     ProviderChatRequest(
                         model=decision.selected_model,
@@ -1270,13 +1281,17 @@ class OrchestrationService:
                         num_ctx=self._local_num_ctx(decision.selected_alias, knowledge_context),
                         keep_alive=self._local_keep_alive(decision.selected_alias),
                     ),
-                ):
-                    if provider_event.type == "response.delta" and provider_event.delta:
-                        if first_token_ms is None:
-                            first_token_ms = _elapsed_ms(request_started)
-                        yield {"event": "response.delta", "delta": provider_event.delta}
-                    elif provider_event.type == "response.completed":
-                        provider_response = provider_event.response
+                )
+                try:
+                    async for provider_event in provider_stream:
+                        if provider_event.type == "response.delta" and provider_event.delta:
+                            if first_token_ms is None:
+                                first_token_ms = _elapsed_ms(request_started)
+                            yield {"event": "response.delta", "delta": provider_event.delta}
+                        elif provider_event.type == "response.completed":
+                            provider_response = provider_event.response
+                finally:
+                    await provider_stream.aclose()
             if provider_response is None:
                 raise ProviderMalformedResponse("Streaming provider did not return completion")
             provider_ms = provider_response.latency_ms

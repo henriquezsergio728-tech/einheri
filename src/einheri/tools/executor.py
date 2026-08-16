@@ -165,13 +165,19 @@ class ToolExecutor:
                 error_message="Tool execution timed out.",
                 duration_ms=_elapsed(started_perf),
             )
-        except Exception:
+        except Exception as exc:
+            error_code = getattr(exc, "code", "TOOL_EXECUTION_FAILED")
+            is_denied = str(error_code).startswith("MCP_") and error_code not in {
+                "MCP_PROCESS_FAILED",
+                "MCP_TIMEOUT",
+                "MCP_EXECUTABLE_NOT_FOUND",
+            }
             result = ToolResult(
                 tool_call_id=invocation.tool_call_id,
                 tool_name=invocation.name,
-                status=ToolExecutionStatus.FAILED,
-                error_code="TOOL_EXECUTION_FAILED",
-                error_message="Tool execution failed.",
+                status=ToolExecutionStatus.DENIED if is_denied else ToolExecutionStatus.FAILED,
+                error_code=error_code,
+                error_message=getattr(exc, "message", "Tool execution failed."),
                 duration_ms=_elapsed(started_perf),
             )
         self._record(

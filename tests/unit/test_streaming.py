@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
-from einheri.api.schemas import ChatMessage, ChatRequest
+from einheri.api.schemas import ChatMessage, ChatRequest, Usage
 from einheri.client import EinheriAPIError, EinheriClient
 from einheri.knowledge.service import KnowledgeService
 from einheri.main import create_test_app
 from einheri.orchestration.service import OrchestrationService
+from einheri.providers.base import ProviderChatResponse, ProviderStreamEvent
 from einheri.storage.knowledge import KnowledgeRepository
 from einheri.storage.repository import TelemetryRepository
 from tests.fixtures.fakes import FakeProvider
@@ -129,6 +132,65 @@ async def test_streaming_rejects_stale_knowledge_before_generation(settings, tmp
 
     assert "Knowledge retrieval failed" in str(exc_info.value)
     assert provider.requests == []
+
+
+@pytest.mark.asyncio
+async def test_stream_cancellation_releases_model_capacity(settings):
+    settings.operations.max_concurrent_model_requests = 1
+    settings.operations.model_backpressure_timeout_seconds = 0.01
+    provider = SlowStreamingProvider()
+    service = OrchestrationService(
+        settings,
+        provider,
+        TelemetryRepository(settings.storage.database_path),
+    )
+    request = ChatRequest(messages=[ChatMessage(role="user", content="hello")])
+    stream = service.chat_stream(request, request_id="cancelled")
+
+    started = await stream.__anext__()
+    first_delta = await stream.__anext__()
+    assert started["event"] == "response.started"
+    assert first_delta == {"event": "response.delta", "delta": "first"}
+
+    with pytest.raises(Exception) as exc_info:
+        await service.chat(request, request_id="blocked")
+    assert getattr(exc_info.value, "code", None) == "BACKPRESSURE"
+
+    await stream.aclose()
+    await asyncio.wait_for(provider.cancelled.wait(), timeout=1)
+    assert service.active_model_requests == 0
+
+    recovered = await service.chat(request, request_id="recovered")
+    assert recovered.content.startswith("answer from")
+
+
+class SlowStreamingProvider(FakeProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancelled = asyncio.Event()
+
+    async def chat_stream(self, request):
+        self.requests.append(request)
+        try:
+            yield ProviderStreamEvent(type="response.started", elapsed_ms=0)
+            yield ProviderStreamEvent(type="response.delta", delta="first", elapsed_ms=1)
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+        finally:
+            self.cancelled.set()
+        yield ProviderStreamEvent(
+            type="response.completed",
+            response=ProviderChatResponse(
+                model=request.model,
+                content="first",
+                finish_reason="stop",
+                usage=Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+                latency_ms=2,
+            ),
+            elapsed_ms=2,
+        )
 
 
 def test_python_client_uses_http_shapes_and_maps_errors():

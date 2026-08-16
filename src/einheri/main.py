@@ -36,6 +36,7 @@ from einheri.api.routes_workspaces import router as workspace_router
 from einheri.config import SERVICE_NAME, get_settings
 from einheri.knowledge.service import KnowledgeService
 from einheri.logging import configure_logging
+from einheri.mcp_gateway.session_manager import McpSessionManager
 from einheri.mcp_gateway.tools import close_mcp_runtime_sessions, import_mcp_tools
 from einheri.orchestration.service import OrchestrationError, OrchestrationService
 from einheri.providers.litellm import LiteLLMProvider
@@ -77,7 +78,8 @@ def create_app() -> FastAPI:
             knowledge_service,
             provider,
         )
-        await import_mcp_tools(settings, registry)
+        mcp_session_manager = McpSessionManager(settings)
+        await import_mcp_tools(settings, registry, mcp_session_manager)
         tool_executor = ToolExecutor(
             registry,
             ToolPolicy(),
@@ -95,13 +97,16 @@ def create_app() -> FastAPI:
             cloud_provider,
             knowledge_service,
             tool_executor,
+            mcp_session_manager=mcp_session_manager,
         )
         app.state.settings = settings
         app.state.provider = provider
         app.state.cloud_provider = cloud_provider
         app.state.service = service
         app.state.knowledge_service = knowledge_service
+        app.state.mcp_session_manager = mcp_session_manager
         yield
+        await mcp_session_manager.close()
         await close_mcp_runtime_sessions()
         await provider.close()
         if cloud_provider is not None:

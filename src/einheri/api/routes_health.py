@@ -104,6 +104,13 @@ async def metrics(
             "backpressure_rejections_total": 0,
         }
     )
+    mcp_snapshot = {
+        "mcp_session_creations_total": snapshot.get("mcp_session_creations_total", 0),
+        "mcp_session_reuses_total": snapshot.get("mcp_session_reuses_total", 0),
+        "mcp_reconnects_total": snapshot.get("mcp_reconnects_total", 0),
+        "mcp_session_failures_total": snapshot.get("mcp_session_failures_total", 0),
+        "mcp_active_sessions": snapshot.get("mcp_active_sessions", 0),
+    }
     return Response(
         content="# HELP einheri_info Einheri placeholder metric\n"
         "# TYPE einheri_info gauge\n"
@@ -119,6 +126,22 @@ async def metrics(
         f"einheri_model_concurrency_limit {snapshot['model_concurrency_limit']}\n"
         "# HELP einheri_backpressure_rejections_total Requests rejected by backpressure\n"
         "# TYPE einheri_backpressure_rejections_total counter\n"
-        f"einheri_backpressure_rejections_total {snapshot['backpressure_rejections_total']}\n",
+        f"einheri_backpressure_rejections_total {snapshot['backpressure_rejections_total']}\n"
+        "# HELP einheri_mcp_session_creations_total MCP runtime sessions created\n"
+        "# TYPE einheri_mcp_session_creations_total counter\n"
+        f"einheri_mcp_session_creations_total {mcp_snapshot['mcp_session_creations_total']}\n"
+        "# HELP einheri_mcp_session_reuses_total MCP runtime session reuses\n"
+        "# TYPE einheri_mcp_session_reuses_total counter\n"
+        f"einheri_mcp_session_reuses_total {mcp_snapshot['mcp_session_reuses_total']}\n"
+        "# HELP einheri_mcp_reconnects_total "
+        "MCP runtime reconnects after config changes or failures\n"
+        "# TYPE einheri_mcp_reconnects_total counter\n"
+        f"einheri_mcp_reconnects_total {mcp_snapshot['mcp_reconnects_total']}\n"
+        "# HELP einheri_mcp_session_failures_total MCP runtime session failures\n"
+        "# TYPE einheri_mcp_session_failures_total counter\n"
+        f"einheri_mcp_session_failures_total {mcp_snapshot['mcp_session_failures_total']}\n"
+        "# HELP einheri_mcp_active_sessions Active reusable MCP runtime sessions\n"
+        "# TYPE einheri_mcp_active_sessions gauge\n"
+        f"einheri_mcp_active_sessions {mcp_snapshot['mcp_active_sessions']}\n",
         media_type="text/plain; version=0.0.4",
     )
