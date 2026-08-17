@@ -51,6 +51,9 @@ mcp_server_app = typer.Typer(help="Einheri inbound MCP server export commands.")
 mcp_server_clients_app = typer.Typer(help="Einheri local MCP principal policies.")
 mcp_server_grants_app = typer.Typer(help="Einheri local MCP capability grants.")
 mcp_env_ref_app = typer.Typer(help="MCP environment reference commands.")
+migrate_app = typer.Typer(help="SQLite schema migration commands.")
+backup_app = typer.Typer(help="Application state backup and restore commands.")
+service_app = typer.Typer(help="User service deployment helpers.")
 app.add_typer(knowledge_app, name="knowledge")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(tools_app, name="tools")
@@ -63,6 +66,9 @@ app.add_typer(mcp_server_app, name="mcp-server")
 mcp_server_app.add_typer(mcp_server_clients_app, name="clients")
 mcp_server_app.add_typer(mcp_server_grants_app, name="grants")
 mcp_app.add_typer(mcp_env_ref_app, name="env-ref")
+app.add_typer(migrate_app, name="migrate")
+app.add_typer(backup_app, name="backup")
+app.add_typer(service_app, name="service")
 
 INTERACTIVE_GROUNDED_TOP_K = 3
 INTERACTIVE_GROUNDED_CONTEXT_CHARS = 4000
@@ -759,6 +765,142 @@ def status(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
             await provider.close()
 
     raise typer.Exit(asyncio.run(run()))
+
+
+@migrate_app.command("status")
+def migrate_status(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """Show SQLite schema migration state."""
+    from einheri.storage.database import schema_status
+
+    settings = load_settings()
+    data = schema_status(settings.storage.database_path)
+    if as_json:
+        _print_json(data)
+        return
+    typer.echo(f"schema_version: {data['schema_version']}")
+    typer.echo(f"supported_schema_version: {data['supported_schema_version']}")
+    typer.echo(f"status: {data['status']}")
+    for item in data["pending"]:
+        typer.echo(f"pending: {item['version']} {item['name']}")
+
+
+@migrate_app.command("apply")
+def migrate_apply(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
+    """Apply supported SQLite schema migrations."""
+    from einheri.storage.database import (
+        DatabaseSchemaError,
+        apply_migrations_to_path,
+        schema_status,
+    )
+
+    settings = load_settings()
+    try:
+        apply_migrations_to_path(settings.storage.database_path)
+    except DatabaseSchemaError as exc:
+        data = {"error": {"code": exc.code, "message": exc.message, "details": exc.details}}
+        _print_json(data)
+        raise typer.Exit(1) from exc
+    data = schema_status(settings.storage.database_path)
+    if as_json:
+        _print_json(data)
+    else:
+        typer.echo(f"schema_version: {data['schema_version']}")
+        typer.echo(f"status: {data['status']}")
+
+
+@backup_app.command("create")
+def backup_create(
+    destination: Annotated[Path | None, typer.Option("--destination", "-d")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Create a checksum-verified application database backup."""
+    from einheri.backup import BackupError, create_backup
+
+    settings = load_settings()
+    try:
+        record = create_backup(settings, destination)
+    except BackupError as exc:
+        _print_json({"error": {"code": exc.code, "message": exc.message}})
+        raise typer.Exit(1) from exc
+    data = {"path": str(record.path), "metadata": record.metadata}
+    if as_json:
+        _print_json(data)
+    else:
+        typer.echo(record.path)
+
+
+@backup_app.command("list")
+def backup_list(
+    directory: Annotated[Path | None, typer.Option("--directory", "-d")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """List valid backups in the backup directory."""
+    from einheri.backup import list_backups
+
+    records = list_backups(directory)
+    data = [{"path": str(record.path), "metadata": record.metadata} for record in records]
+    if as_json:
+        _print_json({"backups": data})
+    else:
+        for record in records:
+            typer.echo(f"{record.path} {record.metadata['created_at']}")
+
+
+@backup_app.command("inspect")
+def backup_inspect(
+    backup_path: Annotated[Path, typer.Argument(help="Backup zip path.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Validate and inspect backup metadata."""
+    from einheri.backup import BackupError, inspect_backup
+
+    try:
+        metadata = inspect_backup(backup_path)
+    except BackupError as exc:
+        _print_json({"error": {"code": exc.code, "message": exc.message}})
+        raise typer.Exit(1) from exc
+    if as_json:
+        _print_json(metadata)
+    else:
+        typer.echo(f"created_at: {metadata['created_at']}")
+        typer.echo(f"schema_version: {metadata['schema_version']}")
+        typer.echo(f"database_sha256: {metadata['database_sha256']}")
+
+
+@backup_app.command("restore")
+def backup_restore(
+    backup_path: Annotated[Path, typer.Argument(help="Backup zip path.")],
+    yes: Annotated[bool, typer.Option("--yes", help="Confirm destructive restore.")] = False,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Restore application database state from a validated backup."""
+    from einheri.backup import BackupError, restore_backup
+
+    settings = load_settings()
+    try:
+        data = restore_backup(settings, backup_path, force=yes)
+    except BackupError as exc:
+        _print_json({"error": {"code": exc.code, "message": exc.message}})
+        raise typer.Exit(1) from exc
+    if as_json:
+        _print_json(data)
+    else:
+        typer.echo(f"restored: {backup_path}")
+
+
+@service_app.command("unit")
+def service_unit(
+    host: Annotated[str, typer.Option("--host")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", min=1, max=65535)] = 8090,
+    executable: Annotated[
+        str,
+        typer.Option("--executable", help="Installed ein executable path for systemd."),
+    ] = "%h/.local/bin/ein",
+) -> None:
+    """Print the supported systemd user unit template."""
+    from einheri.systemd import render_user_unit
+
+    typer.echo(render_user_unit(host=host, port=port, executable=executable), nl=False)
 
 
 @app.command()

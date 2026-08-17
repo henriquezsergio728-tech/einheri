@@ -19,6 +19,35 @@ Einheri uses standalone XDG state by default:
 - data: `~/.local/share/einheri/einheri.db`
 - cache: `~/.cache/einheri`
 
+## User Install
+
+Install from a release wheel without cloning the source repository:
+
+```bash
+uv tool install einheri-0.1.0-py3-none-any.whl
+ein --version
+ein doctor
+```
+
+`pipx install einheri-0.1.0-py3-none-any.whl` is also compatible when `pipx` is
+available. Phase 6E prepares local release artifacts; it does not publish to PyPI.
+
+## Development Install
+
+From a source checkout:
+
+```bash
+uv sync --extra dev
+uv run ein --version
+```
+
+## License And Contributions
+
+Einheri is licensed under the MIT License. See [LICENSE](LICENSE).
+
+Contributions are accepted under the MIT License with Developer Certificate of Origin
+sign-off. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 Run the native API in the foreground:
 
 ```bash

@@ -3,6 +3,8 @@ name = "einheri"
 version = "0.1.0"
 description = "Local-first Einheri Phase 1 orchestration service"
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
   "fastapi>=0.115.0",
   "httpx>=0.27.0",
@@ -30,6 +32,27 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/einheri"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/CHANGELOG.md",
+  "/CONTRIBUTING.md",
+  "/Dockerfile",
+  "/LICENSE",
+  "/README.md",
+  "/config",
+  "/docs",
+  "/gateway",
+  "/pyproject.toml",
+  "/scripts",
+  "/src",
+  "/uv.lock",
+]
+exclude = [
+  "/tests",
+  "/.env*",
+  "/dist",
+]
 
 [tool.pytest.ini_options]
 addopts = "-ra"

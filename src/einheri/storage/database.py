@@ -1,7 +1,28 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+
+CURRENT_SCHEMA_VERSION = 1
+
+
+class DatabaseSchemaError(RuntimeError):
+    def __init__(self, code: str, message: str, details: dict | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+@dataclass(frozen=True)
+class Migration:
+    version: int
+    name: str
+    apply: Callable[[sqlite3.Connection], None]
+    rollback: str = "BACKUP_REQUIRED"
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS inference_requests (
@@ -329,6 +350,17 @@ CREATE TABLE IF NOT EXISTS mcp_env_refs (
 """
 
 
+def _migration_001_initial_schema(connection: sqlite3.Connection) -> None:
+    connection.executescript(SCHEMA)
+    _legacy_column_migrations(connection)
+    _initialize_fts(connection)
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "initial-schema", _migration_001_initial_schema, rollback="BACKUP_REQUIRED"),
+)
+
+
 def connect(database_path: Path) -> sqlite3.Connection:
     database_path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(database_path)
@@ -340,12 +372,130 @@ def connect(database_path: Path) -> sqlite3.Connection:
 
 def initialize(database_path: Path) -> None:
     with connect(database_path) as connection:
-        connection.executescript(SCHEMA)
-        _migrate(connection)
-        _initialize_fts(connection)
+        apply_migrations(connection)
 
 
-def _migrate(connection: sqlite3.Connection) -> None:
+def apply_migrations(
+    connection: sqlite3.Connection,
+    migrations: tuple[Migration, ...] = MIGRATIONS,
+    *,
+    supported_version: int = CURRENT_SCHEMA_VERSION,
+) -> None:
+    _ensure_migration_tables(connection)
+    current = _schema_version(connection)
+    if current > supported_version:
+        raise DatabaseSchemaError(
+            "DATABASE_SCHEMA_TOO_NEW",
+            "Database schema is newer than this Einheri binary supports.",
+            {
+                "database_schema": current,
+                "supported_schema": supported_version,
+            },
+        )
+    for migration in sorted(migrations, key=lambda item: item.version):
+        if migration.version <= current:
+            continue
+        if migration.version > supported_version:
+            break
+        with connection:
+            migration.apply(connection)
+            connection.execute(
+                """
+                INSERT INTO einheri_schema_migrations (version, name, applied_at, rollback)
+                VALUES (?, ?, datetime('now'), ?)
+                """,
+                (migration.version, migration.name, migration.rollback),
+            )
+            _set_schema_version(connection, migration.version)
+        current = migration.version
+    _initialize_fts(connection)
+
+
+def apply_migrations_to_path(database_path: Path) -> None:
+    with connect(database_path) as connection:
+        apply_migrations(connection)
+
+
+def schema_status(database_path: Path) -> dict:
+    with connect(database_path) as connection:
+        _ensure_migration_tables(connection)
+        version = _schema_version(connection)
+        if version > CURRENT_SCHEMA_VERSION:
+            return {
+                "schema_version": version,
+                "supported_schema_version": CURRENT_SCHEMA_VERSION,
+                "status": "too_new",
+                "pending": [],
+                "applied": _applied_migrations(connection),
+            }
+        pending = [
+            {"version": migration.version, "name": migration.name, "rollback": migration.rollback}
+            for migration in MIGRATIONS
+            if migration.version > version
+        ]
+        return {
+            "schema_version": version,
+            "supported_schema_version": CURRENT_SCHEMA_VERSION,
+            "status": "current" if not pending else "pending",
+            "pending": pending,
+            "applied": _applied_migrations(connection),
+        }
+
+
+def _ensure_migration_tables(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS einheri_metadata (
+          key text PRIMARY KEY,
+          value text NOT NULL,
+          updated_at text NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS einheri_schema_migrations (
+          version integer PRIMARY KEY,
+          name text NOT NULL,
+          applied_at text NOT NULL,
+          rollback text NOT NULL
+        )
+        """
+    )
+
+
+def _schema_version(connection: sqlite3.Connection) -> int:
+    row = connection.execute(
+        "SELECT value FROM einheri_metadata WHERE key = 'schema_version'"
+    ).fetchone()
+    return int(row["value"]) if row else 0
+
+
+def _set_schema_version(connection: sqlite3.Connection, version: int) -> None:
+    connection.execute(
+        """
+        INSERT INTO einheri_metadata (key, value, updated_at)
+        VALUES ('schema_version', ?, datetime('now'))
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = excluded.updated_at
+        """,
+        (str(version),),
+    )
+
+
+def _applied_migrations(connection: sqlite3.Connection) -> list[dict]:
+    rows = connection.execute(
+        """
+        SELECT version, name, applied_at, rollback
+        FROM einheri_schema_migrations
+        ORDER BY version
+        """
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _legacy_column_migrations(connection: sqlite3.Connection) -> None:
     _add_missing_columns(
         connection,
         "inference_requests",
@@ -404,5 +554,5 @@ def check_writable(database_path: Path) -> bool:
         with connect(database_path) as connection:
             connection.execute("PRAGMA user_version")
         return True
-    except sqlite3.Error:
+    except (sqlite3.Error, DatabaseSchemaError):
         return False
