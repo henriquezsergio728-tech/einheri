@@ -42,6 +42,7 @@ include = [
   "/README.md",
   "/config",
   "/docs",
+  "/examples",
   "/gateway",
   "/pyproject.toml",
   "/scripts",

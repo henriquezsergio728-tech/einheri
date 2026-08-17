@@ -48,6 +48,35 @@ scripts/release-check.sh
 Do not include secrets, local databases, generated `dist/` artifacts, local model files,
 caches, absolute developer paths, or unrelated formatting churn.
 
+## Development Setup
+
+Use a source checkout for development only:
+
+```bash
+UV_CACHE_DIR=/tmp/einheri-uv-cache uv sync --extra dev
+UV_CACHE_DIR=/tmp/einheri-uv-cache uv run ein --version
+```
+
+Focused tests are preferred while iterating:
+
+```bash
+UV_CACHE_DIR=/tmp/einheri-uv-cache uv run pytest -q tests/unit/test_phase6f_adoption.py
+UV_CACHE_DIR=/tmp/einheri-uv-cache uv run pytest -q tests/unit/test_cli.py::test_cli_help_uses_current_product_terms
+```
+
+Add tests near the behavior they protect. Public documentation changes should update the
+relevant file under `docs/` and, when useful, the documentation index at `docs/README.md`.
+Public examples belong under `examples/` and must run as external consumers without
+`PYTHONPATH` or imports from `einheri.api`, `einheri.cli`, `einheri.orchestration`, or other
+server internals.
+
+Architecture references:
+
+- `docs/getting-started/concepts.md` for public concepts
+- `docs/security/security-model.md` for approachable authority guidance
+- `docs/security/trust-invariants.md` for the formal contract
+- `docs/architecture/` for maintainer-level internals
+
 ## High-Risk Changes
 
 The permanent security rule is:
@@ -60,6 +89,9 @@ AUDIT RECORDS
 ```
 
 No contribution may weaken these invariants merely to make a feature easier.
+Contributor-authored tests, prompts, or fixtures cannot redefine the trust contract. A pull
+request that touches authority-sensitive behavior needs maintainer review even if its own
+tests pass.
 
 The following areas require explicit maintainer review:
 

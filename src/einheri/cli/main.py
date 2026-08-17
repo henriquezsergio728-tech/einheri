@@ -905,7 +905,7 @@ def service_unit(
 
 @app.command()
 def capabilities(as_json: Annotated[bool, typer.Option("--json")] = False) -> None:
-    """Show authoritative live AI Mesh capabilities."""
+    """Show authoritative live Einheri capabilities."""
 
     async def run() -> int:
         settings = load_settings()
@@ -2052,7 +2052,7 @@ def approvals_deny(approval_id: Annotated[str, typer.Argument(help="Approval id.
 
 @app.command()
 def ask(
-    prompt: Annotated[str, typer.Argument(help="Prompt to send to local Ollama.")],
+    prompt: Annotated[str, typer.Argument(help="Prompt to send through Einheri.")],
     task_type: Annotated[str | None, typer.Option("--task-type")] = None,
     model: Annotated[str | None, typer.Option("--model")] = None,
     mode: Annotated[str, typer.Option("--mode")] = "local_only",

@@ -353,3 +353,15 @@ def test_cli_mcp_persistent_lifecycle(monkeypatch, tmp_path):
     assert disabled.exit_code == 0
     assert removed.exit_code == 0
     assert "configuration only" in removed.output
+
+
+def test_cli_help_uses_current_product_terms():
+    help_result = CliRunner().invoke(cli_main.app, ["--help"])
+    ask_result = CliRunner().invoke(cli_main.app, ["ask", "--help"])
+
+    assert help_result.exit_code == 0
+    assert ask_result.exit_code == 0
+    assert "AI Mesh" not in help_result.output
+    assert "local Ollama" not in ask_result.output
+    assert "Einheri" in help_result.output
+    assert "Prompt to send through Einheri." in ask_result.output

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Phase 6F adoption and beta-readiness work: public README restructuring,
+  getting-started guides, integration documentation, source-independent examples,
+  troubleshooting, security explainer, beta checklist, and consumer acceptance plan.
+- Initial standalone release candidate capabilities include local inference, governed cloud
+  escalation, workspace knowledge, governed native tools, MCP import/server capabilities,
+  streaming, an OpenAI-compatible chat completions subset, Python SDK, backup/migrations,
+  and package/container deployment.
 - Phase 6E release engineering: distribution contracts, migrations, backup/restore,
   service/container documentation, release metadata, and installed-package validation.
 

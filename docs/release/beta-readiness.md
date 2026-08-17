@@ -1,0 +1,42 @@
+# Beta Readiness Checklist
+
+Phase 6F separates technical beta readiness from public-community launch governance.
+
+## Technical Adoption
+
+- [x] INSTALL: user can install from approved wheel without cloning source
+- [x] FIRST RUN: `ein doctor` gives actionable status
+- [x] LOCAL INFERENCE: local Ollama prompt succeeds
+- [x] KNOWLEDGE: workspace registration, indexing, and grounded ask are documented and covered by regressions
+- [x] TOOLS: governed native tools retain authority checks
+- [x] MCP: safe example MCP tool can be configured, discovered, allowed, and used
+- [x] STREAMING: CLI, native SSE, OpenAI-compatible SSE, and SDK streaming work
+- [x] OPENAI COMPATIBILITY: documented chat completions subset works
+- [x] PYTHON SDK: external app consumes Einheri without server-internal imports
+- [x] BACKUP: backup create/inspect/restore acceptance passes
+- [x] UPGRADE/MIGRATION: schema migration state is current
+- [x] CONTAINER: final image starts with persisted mounted state
+- [x] SYSTEMD: generated user unit validates
+- [x] SECURITY INVARIANTS: authority/privacy regressions pass
+- [x] LICENSE: MIT package/license metadata present
+- [x] CONTRIBUTIONS: MIT, DCO, and no-CLA rules remain clear
+- [x] DOCUMENTATION: quickstart, install, concepts, integrations, troubleshooting, and security docs are linked
+
+No technical Phase 6F adoption blocker remains after manual acceptance. This does not claim
+GA, stable, production certification, PyPI publication, or full OpenAI API compatibility.
+
+## Community/Governance Blockers
+
+- [ ] public Code of Conduct requires an explicit enforcement contact
+- [ ] security reporting policy requires an explicit reporting channel
+- [ ] public announcement/release notes require maintainer approval
+
+These do not block a technical beta candidate, but they block broader public community
+launch.
+
+## Optional Enhancements
+
+- [ ] live Open WebUI GUI acceptance
+- [ ] recorded demo or screenshots
+- [ ] packaged release binaries attached to Codeberg release
+- [ ] CI badges after CI exists
