@@ -109,11 +109,17 @@ class McpJwksTokenVerifier:
         self.issuer = issuer.rstrip("/")
         self.resource = resource.rstrip("/")
         self.algorithms = [algorithm.upper() for algorithm in algorithms]
+        # PyJWT >= 2.14 skips the unknown-kid refresh for `cooldown_duration` seconds (default
+        # 30) after any successful fetch, including the first one, so a rotated key is rejected
+        # until the cooldown ends. With 0, an unknown kid gets exactly one refresh attempt per
+        # lookup, serialized by PyJWKClient's lock and bounded by `timeout`. A failed refresh
+        # still raises PyJWKClientError, so verification fails closed.
         self.jwks_client = PyJWKClient(
             jwks_url,
             cache_jwk_set=True,
             lifespan=cache_ttl_seconds,
             timeout=timeout_seconds,
+            cooldown_duration=0,
         )
 
     async def verify_token(self, token: str) -> AccessToken | None:
