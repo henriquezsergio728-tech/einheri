@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Phase 7A public repository preparation: GitHub Actions CI (Ruff, pytest on Python 3.12
+  and 3.13, compile and whitespace checks, wheel/sdist build and verification, DCO check on
+  pull requests) and a tag-triggered release workflow that creates a draft GitHub Release
+  with checksums, SBOM, and release manifest. Adds `CODE_OF_CONDUCT.md`, `SECURITY.md`,
+  issue and pull request templates, Dependabot for GitHub Actions, `TODO.md` contribution
+  backlog, and a GitHub publication guide. Expands README and CONTRIBUTING.md, completes
+  package metadata, renames `.env.example` variables to the `EINHERI_` prefix, and extends
+  `.gitignore` for local state and build output. GitHub is now the primary repository.
 - Phase 6F adoption and beta-readiness work: public README restructuring,
   getting-started guides, integration documentation, source-independent examples,
   troubleshooting, security explainer, beta checklist, and consumer acceptance plan.

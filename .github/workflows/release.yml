@@ -1,0 +1,172 @@
+# Controlled GitHub release for Einheri.
+#
+# Triggered by pushing a version tag (v<version>, for example v0.1.0) that points at a
+# commit on main. The workflow validates the tag against package metadata and
+# CHANGELOG.md, reruns the standard CI gates, builds the wheel and sdist, generates
+# SHA256SUMS, a CycloneDX SBOM and release-manifest.json, and creates a DRAFT GitHub
+# Release. A maintainer reviews and publishes the draft by hand.
+#
+# This workflow does not publish to PyPI and does not build or push container images.
+# It needs no repository secrets: it uses only the job-scoped GITHUB_TOKEN.
+# See docs/release/release-process.md and docs/release/github-publication.md.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.13.10"
+  UV_PYTHON_DOWNLOADS: never
+  UV_PYTHON: "3.12"
+  UV_NO_PROGRESS: "1"
+
+jobs:
+  validate:
+    name: Validate tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Validate tag against package metadata and changelog
+        id: tag
+        run: |
+          python scripts/check-release-tag.py "${GITHUB_REF_NAME}" \
+            --github-output "${GITHUB_OUTPUT}"
+
+      - name: Require the tagged commit to be on main
+        run: |
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} (${GITHUB_SHA}) is not reachable from main."
+            exit 1
+          fi
+
+  ci:
+    name: Quality gates
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  build:
+    name: Build release artifacts
+    needs: [validate, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        run: |
+          python -m pip install --disable-pip-version-check "uv==${UV_VERSION}"
+          echo "UV_CACHE_DIR=${RUNNER_TEMP}/uv-cache" >> "${GITHUB_ENV}"
+
+      - name: Install runtime dependencies from uv.lock
+        run: uv sync --locked
+
+      - name: Build wheel and sdist
+        run: uv build --out-dir dist
+
+      - name: Verify package artifacts
+        run: uv run --locked python scripts/verify-dist.py dist
+
+      - name: Generate checksums, SBOM, and release manifest
+        run: uv run --locked python -m einheri.release --dist dist --commit "${GITHUB_SHA}"
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          mkdir -p release-notes
+          python scripts/check-release-tag.py "${GITHUB_REF_NAME}" \
+            --notes-out release-notes/RELEASE_NOTES.md
+          {
+            echo
+            echo "## Verification"
+            echo
+            echo "Built from commit \`${GITHUB_SHA}\` by workflow run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
+            echo "Verify downloads with \`sha256sum -c SHA256SUMS\`."
+          } >> release-notes/RELEASE_NOTES.md
+
+      - name: Show checksums
+        run: cat dist/SHA256SUMS
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: einheri-release-${{ needs.validate.outputs.version }}
+          path: |
+            dist/
+            release-notes/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Create draft GitHub Release
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Optional gate: add required reviewers to the "release" environment in the
+    # repository settings to require approval before the draft is created.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: einheri-release-${{ needs.validate.outputs.version }}
+          path: release
+
+      - name: Verify checksums before upload
+        working-directory: release/dist
+        run: sha256sum -c SHA256SUMS
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::A release for ${GITHUB_REF_NAME} already exists; refusing to modify it."
+            exit 1
+          fi
+          prerelease_flag=()
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            prerelease_flag=(--prerelease)
+          fi
+          gh release create "${GITHUB_REF_NAME}" release/dist/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag \
+            --draft \
+            "${prerelease_flag[@]}" \
+            --title "Einheri ${VERSION}" \
+            --notes-file release/release-notes/RELEASE_NOTES.md

@@ -37,14 +37,24 @@ Use this index when adopting or operating Einheri.
 - [Migrations](architecture/migrations.md)
 - [Orchestration](architecture/orchestration.md)
 - [Streaming](architecture/streaming.md)
+- [API Compatibility](architecture/api-compatibility.md)
+- [Concurrency and Backpressure](architecture/concurrency-backpressure.md)
+- [Host Independence](architecture/host-independence.md)
+- [Operations](architecture/operations.md)
+- [Runtime Lifecycle](architecture/runtime-lifecycle.md)
 
 ## Release
 
 - [Release Process](release/release-process.md)
 - [Beta Readiness](release/beta-readiness.md)
 - [External Consumer Acceptance](release/external-consumer-acceptance.md)
+- [GitHub Publication](release/github-publication.md)
+- [Provenance](provenance.md)
 
 ## Contributing
 
 - [Repository contributing guide](../CONTRIBUTING.md)
+- [Engineering backlog](../TODO.md)
+- [Code of Conduct](../CODE_OF_CONDUCT.md)
+- [Security policy](../SECURITY.md)
 - [Changelog](../CHANGELOG.md)

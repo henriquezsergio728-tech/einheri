@@ -27,16 +27,31 @@ GA, stable, production certification, PyPI publication, or full OpenAI API compa
 
 ## Community/Governance Blockers
 
-- [ ] public Code of Conduct requires an explicit enforcement contact
-- [ ] security reporting policy requires an explicit reporting channel
-- [ ] public announcement/release notes require maintainer approval
+Phase 7A added the public governance files and automation. Remaining items are tracked as
+Priority 0 in [TODO.md](../../TODO.md). `P0a` items gate the visibility change, and `P0b`
+items gate the announcement (see [GitHub publication](github-publication.md)).
+
+- [x] Code of Conduct published ([CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md), Contributor Covenant 2.1)
+- [ ] Code of Conduct requires an explicit enforcement contact (`P0a-01`)
+- [x] security policy published ([SECURITY.md](../../SECURITY.md)) using GitHub private vulnerability reporting
+- [ ] private vulnerability reporting enabled after the repository is public, best-effort targets confirmed (`P0b-01`)
+- [x] issue templates, pull request template, and contribution backlog published
+- [ ] public announcement/release notes require maintainer approval (`P0b-07`)
 
 These do not block a technical beta candidate, but they block broader public community
 launch.
 
+## Automation
+
+- [x] CI workflow defined (`.github/workflows/ci.yml`): quality gates on Python 3.12 and 3.13, distribution build and verification, DCO check
+- [x] release workflow defined (`.github/workflows/release.yml`): tag validation, gates, artifacts, checksums, SBOM, draft GitHub Release
+- [ ] first CI run on `main` passes on GitHub (`P0a-02`)
+- [ ] `main` branch ruleset requires CI checks, after the repository is public (`P0b-02`)
+- [ ] release workflow passes for the first `v0.1.0` tag (`P0b-06`)
+
 ## Optional Enhancements
 
-- [ ] live Open WebUI GUI acceptance
+- [ ] live Open WebUI GUI acceptance (`P1-03`)
 - [ ] recorded demo or screenshots
-- [ ] packaged release binaries attached to Codeberg release
-- [ ] CI badges after CI exists
+- [ ] packaged release artifacts attached to the first GitHub Release (`P0b-06`)
+- [x] CI badge in README (renders once the repository is public)
