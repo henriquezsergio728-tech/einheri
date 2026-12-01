@@ -1,0 +1,44 @@
+name: Security hardening or guidance (no vulnerabilities)
+description: Ask about the security model or suggest hardening. Never use this for vulnerabilities.
+labels: ["security-hardening", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Stop: is this a vulnerability?
+
+        If you found a way to bypass authorization, gain tool or mutation authority, escape
+        workspace confinement, leak secrets or private data, or route to the cloud against
+        policy, **do not file it here**. Report it privately:
+        [Report a vulnerability](https://github.com/henriquezsergio728-tech/einheri/security/advisories/new).
+        See [SECURITY.md](https://github.com/henriquezsergio728-tech/einheri/blob/main/SECURITY.md).
+
+        Use this form only for public topics: questions about the documented security
+        model, defense-in-depth suggestions, documentation gaps, or hardening of
+        deployment guidance.
+  - type: checkboxes
+    id: not-a-vuln
+    attributes:
+      label: Confirmation
+      options:
+        - label: This issue does not describe an exploitable, unfixed vulnerability.
+          required: true
+  - type: dropdown
+    id: topic
+    attributes:
+      label: Topic
+      options:
+        - Question about the security model or trust invariants
+        - Defense-in-depth or hardening suggestion
+        - Deployment hardening (container, systemd, network binding)
+        - Security documentation gap
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Reference docs/security/security-model.md or docs/security/trust-invariants.md where relevant.
+    validations:
+      required: true

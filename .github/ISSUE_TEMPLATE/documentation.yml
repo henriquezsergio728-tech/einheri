@@ -1,0 +1,46 @@
+name: Documentation improvement
+description: Report missing, unclear, outdated, or broken documentation.
+labels: ["documentation", "needs-triage"]
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Page or file
+      description: Path or link, for example docs/getting-started/quickstart.md.
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of problem
+      options:
+        - Incorrect or outdated
+        - Missing information
+        - Unclear or hard to follow
+        - Broken link or example
+        - Platform-specific gap
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing?
+      description: Quote the text or command if helpful.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested improvement
+  - type: input
+    id: version
+    attributes:
+      label: Einheri version or commit
+      description: Optional. Helps when behavior and docs disagree.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I am willing to submit a DCO-signed pull request for this.

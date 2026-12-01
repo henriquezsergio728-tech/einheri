@@ -1,0 +1,647 @@
+# Einheri Engineering Backlog
+
+This is the working backlog for Einheri `0.1.0` (technical beta). Each item is written so it
+can be copied into a GitHub Issue. Use the item ID (for example `P1-03`) in issue titles and
+pull requests.
+
+**Status legend**
+
+- **Implemented**: the capability exists today; the item extends, tests, or documents it.
+- **Planned**: the maintainer intends to do this, but no date or release is committed.
+- **Exploratory**: an idea that needs design discussion before anyone writes code. It is
+  not a roadmap commitment.
+
+Nothing in this file is a release promise. Items that touch authority-sensitive areas
+(tools, approvals, authentication, authorization, MCP grants, cloud routing, workspace
+confinement, privacy, migrations, backup, release security) need maintainer agreement on
+the design **before** implementation. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Contributor types: **beginner** (good first issue), **intermediate**, **advanced**,
+**maintainer** (needs repository-owner access or a maintainer decision).
+
+---
+
+## Priority 0: Public launch blockers
+
+These must be resolved before the public announcement. They need repository-owner access
+and are tracked step by step in
+[docs/release/github-publication.md](docs/release/github-publication.md).
+
+Priority 0 is split by repository visibility. On a GitHub Free plan, a **private**
+repository does not offer private vulnerability reporting. Rulesets and deployment
+environments are not enforced there, and secret scanning and push protection are not
+free. So:
+
+- **P0a** items are done while the repository is still private. They gate the visibility
+  change.
+- **P0b** items need the repository to be public. They gate the announcement.
+
+### P0a: Before the visibility change
+
+#### P0a-01: Designate a Code of Conduct enforcement contact
+
+- **Status:** Planned
+- **Description:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) is Contributor Covenant 2.1 with
+  the enforcement contact left as an explicit placeholder. A private contact method is
+  needed before conduct reports can be handled.
+- **Expected outcome:** A private contact method that the maintainer has chosen and
+  committed to monitoring.
+- **Area:** `CODE_OF_CONDUCT.md`, `docs/release/beta-readiness.md`
+- **Dependencies:** None
+- **Skills:** Community management
+- **Acceptance criteria:** The placeholder is replaced with a working private contact. The
+  beta-readiness governance checkbox is ticked. Nobody other than the maintainer is named
+  without their consent.
+- **Contributor type:** Maintainer
+
+#### P0a-02: First CI run on `main`
+
+- **Status:** Planned
+- **Description:** `.github/workflows/ci.yml` was validated locally only: YAML structure,
+  actionlint, commands, and scripts. It has not run on GitHub. The first runs must confirm
+  caching, the Python 3.12/3.13 matrix, artifact upload, and the DCO job on a pull request.
+  Actions runs on private repositories using the plan's included minutes.
+- **Expected outcome:** Green CI on `main`, and the job names needed later for required
+  checks (P0b-02) are established.
+- **Area:** `.github/workflows/ci.yml`, `scripts/check-commits.sh`, `scripts/verify-dist.py`
+- **Dependencies:** None
+- **Skills:** GitHub Actions
+- **Acceptance criteria:** The push to `main` and a `workflow_dispatch` run both pass. A
+  test PR with an unsigned commit fails `Commit checks (DCO and whitespace)`, and the same
+  PR passes after `git rebase --signoff`. `release.yml` is exercised later, by P0b-06.
+- **Contributor type:** Maintainer
+
+#### P0a-03: Configure repository metadata and labels
+
+- **Status:** Planned
+- **Description:** Set the description, topics, and optional website. Create the labels the
+  issue forms apply (`bug`, `enhancement`, `documentation`, `security-hardening`,
+  `needs-triage`) and optionally `good first issue` and `help wanted`. GitHub silently
+  drops labels that do not exist.
+- **Expected outcome:** The repository looks finished on its first public view, and new
+  issues arrive labeled.
+- **Area:** GitHub settings, `.github/ISSUE_TEMPLATE/`
+- **Dependencies:** None
+- **Skills:** GitHub administration
+- **Acceptance criteria:** Each issue form creates an issue with its labels applied
+  (testable while private).
+- **Contributor type:** Maintainer
+
+#### P0a-04: Verify license and provenance of the extracted history
+
+- **Status:** Planned
+- **Description:** Einheri's history begins with commits extracted from Valhalla
+  (`services/ai`; see [docs/provenance.md](docs/provenance.md)). Before publication, confirm
+  that the copyright holder of that Valhalla code agrees to its publication under MIT, and
+  that `Serge728` is the correct copyright line in [LICENSE](LICENSE). No third-party code
+  was found vendored in the tree.
+- **Expected outcome:** A documented, owner-confirmed basis for publishing the full history
+  under MIT.
+- **Area:** `LICENSE`, `docs/provenance.md`
+- **Dependencies:** None
+- **Skills:** Open-source licensing
+- **Acceptance criteria:** The maintainer confirms. `docs/provenance.md` notes the license
+  basis if anything is clarified.
+- **Contributor type:** Maintainer
+
+#### P0a-05: Accept history contents and author-email exposure
+
+- **Status:** Planned
+- **Description:** A local scan of all history found no credentials, databases, model
+  weights, or caches. The only private-key strings are test fixtures. Every historical
+  commit carries the author's name and email address. Both become public with the
+  repository and cannot be removed without rewriting history, which this project does not
+  do. Only commits pushed from now on can use a GitHub `noreply` address.
+- **Expected outcome:** An informed, explicit decision before the history becomes public.
+- **Area:** Whole history
+- **Dependencies:** None
+- **Skills:** Repository security
+- **Acceptance criteria:** The maintainer re-runs or reviews the history scan and accepts
+  the author-email exposure. Optionally, the maintainer sets a `noreply` commit email for
+  future commits.
+- **Contributor type:** Maintainer
+
+#### P0a-06: Local documentation link check
+
+- **Status:** Implemented
+- **Description:** `tests/unit/test_phase6f_adoption.py` verifies local Markdown links in
+  root Markdown files, `docs/`, `examples/`, and `.github/`, and runs in CI. External links
+  that only resolve once the repository is public (the advisory form, badges) are checked
+  in P0b-07. See P1-12 for automating external link checks.
+- **Expected outcome:** No broken relative links in the repository when it goes public.
+- **Area:** `*.md`, `docs/`, `.github/`
+- **Dependencies:** P0a-02
+- **Skills:** Documentation
+- **Acceptance criteria:** The link test passes in CI on `main`. Relative links also render
+  correctly in the GitHub UI while the repository is private.
+- **Contributor type:** Maintainer
+
+#### P0a-07: Decide mirror policy for Codeberg and stale branches
+
+- **Status:** Planned
+- **Description:** GitHub is now primary and Codeberg is a secondary mirror. The Codeberg
+  `windows` branch (identical to `main` at `cf9db37`) was not pushed to GitHub. Decide
+  whether the mirror is push-synced or archived with a pointer to GitHub, and whether the
+  `windows` branch should be deleted on Codeberg.
+- **Expected outcome:** One documented source of truth, with no diverging mirrors.
+- **Area:** Remotes, `docs/release/github-publication.md`
+- **Dependencies:** None
+- **Skills:** Git administration
+- **Acceptance criteria:** The policy is decided and documented. The Codeberg description
+  is updated to point to GitHub when the repository goes public.
+- **Contributor type:** Maintainer
+
+### P0b: After the repository is public, before the announcement
+
+#### P0b-01: Enable private vulnerability reporting and confirm targets
+
+- **Status:** Planned
+- **Description:** [SECURITY.md](SECURITY.md) directs reporters to GitHub private
+  vulnerability reporting, which is available once the repository is public. SECURITY.md
+  states best-effort targets (acknowledge within 7 days, 90-day disclosure window) that
+  the maintainer must confirm or change.
+- **Expected outcome:** The advisory link in SECURITY.md and in the issue template
+  configuration works.
+- **Area:** GitHub settings, `SECURITY.md`, `.github/ISSUE_TEMPLATE/config.yml`
+- **Dependencies:** Repository is public
+- **Skills:** GitHub administration
+- **Acceptance criteria:** A test advisory can be opened from a non-collaborator account
+  and then closed. The SECURITY.md targets are confirmed or edited.
+- **Contributor type:** Maintainer
+
+#### P0b-02: `main` ruleset with required checks
+
+- **Status:** Planned
+- **Description:** Require pull requests and the CI checks before merging into `main`, and
+  block force-pushes and deletion.
+- **Expected outcome:** External contributions can only land through reviewed, green PRs.
+- **Area:** GitHub settings
+- **Dependencies:** Repository is public, P0a-02 (check names must exist before they can
+  be required)
+- **Skills:** GitHub administration
+- **Acceptance criteria:** The settings match
+  [docs/release/github-publication.md](docs/release/github-publication.md), step 9. A
+  direct push to `main` from a non-bypass account is rejected.
+- **Contributor type:** Maintainer
+
+#### P0b-03: Tag ruleset
+
+- **Status:** Planned
+- **Description:** Protect `v*` and `einheri-phase*` tags. Only maintainers may create
+  `v*` tags, and nobody may update or delete existing tags.
+- **Expected outcome:** Release tags cannot be created by contributors or moved after
+  publication.
+- **Area:** GitHub settings
+- **Dependencies:** Repository is public
+- **Skills:** GitHub administration
+- **Acceptance criteria:** The settings match
+  [docs/release/github-publication.md](docs/release/github-publication.md), step 10.
+- **Contributor type:** Maintainer
+
+#### P0b-04: `release` environment
+
+- **Status:** Planned
+- **Description:** `.github/workflows/release.yml` runs its `publish` job in the `release`
+  environment. Create it with deployment restricted to `v*` tags, and optionally require
+  the maintainer as reviewer.
+- **Expected outcome:** Draft releases can only be created from a protected tag, optionally
+  after explicit approval.
+- **Area:** GitHub settings, `.github/workflows/release.yml`
+- **Dependencies:** Repository is public
+- **Skills:** GitHub administration
+- **Acceptance criteria:** The settings match
+  [docs/release/github-publication.md](docs/release/github-publication.md), step 11.
+- **Contributor type:** Maintainer
+
+#### P0b-05: Secret scanning and push protection
+
+- **Status:** Planned
+- **Description:** Enable secret scanning and push protection, plus the dependency graph,
+  Dependabot alerts, and Dependabot security updates.
+- **Expected outcome:** GitHub independently confirms the local history scan, and blocks
+  future secret pushes.
+- **Area:** GitHub settings, whole history
+- **Dependencies:** Repository is public
+- **Skills:** Repository security
+- **Acceptance criteria:** There are no open secret-scanning alerts, or each alert is
+  triaged as a test fixture. Push protection is on.
+- **Contributor type:** Maintainer
+
+#### P0b-06: First `v0.1.0` release
+
+- **Status:** Planned
+- **Description:** `release.yml` requires a `## 0.1.0` section in `CHANGELOG.md` and a
+  `v0.1.0` tag on `main`. It reruns CI, builds and verifies artifacts, and creates a
+  **draft** prerelease that the maintainer reviews and publishes.
+- **Expected outcome:** A reviewed GitHub prerelease with the wheel, sdist, `SHA256SUMS`,
+  SBOM, and manifest.
+- **Area:** `CHANGELOG.md`, `.github/workflows/release.yml`, `docs/release/release-process.md`
+- **Dependencies:** P0a-02, P0a-04, P0b-02, P0b-03, P0b-04
+- **Skills:** Release engineering
+- **Acceptance criteria:** The release workflow passes on GitHub. Downloaded artifacts pass
+  `sha256sum -c SHA256SUMS`. `uv tool install` of the released wheel works and
+  `ein --version` prints `0.1.0`.
+- **Contributor type:** Maintainer
+
+#### P0b-07: Maintainer approval of the public announcement
+
+- **Status:** Planned
+- **Description:** The announcement is the final gate. It happens only after every P0a and
+  P0b item is complete, a check as an anonymous user passes (README, CI badge, external
+  links, the advisory form), and the maintainer approves the wording. The announcement
+  must keep the beta framing: no GA or production claims, and no full OpenAI
+  compatibility.
+- **Expected outcome:** An approved announcement.
+- **Area:** External
+- **Dependencies:** All other P0a and P0b items
+- **Skills:** Technical writing
+- **Acceptance criteria:** The anonymous-view checklist in
+  [docs/release/github-publication.md](docs/release/github-publication.md), step 13,
+  passes, and the maintainer signs off explicitly.
+- **Contributor type:** Maintainer
+
+---
+
+## Priority 1: Expected external contributions
+
+Well-scoped tasks that independent contributors can take on. Comment on the issue before
+starting, so work is not duplicated.
+
+### P1-01: Remove the hardcoded `.venv/bin/python` assumption from tests
+
+- **Status:** Implemented feature; test robustness fix
+- **Description:** `tests/unit/test_cli.py`, `tests/unit/test_mcp_gateway.py`, and
+  `tests/unit/test_mcp_server.py` start MCP fixture servers with
+  `<repo>/.venv/bin/python`. 19 tests fail when the virtual environment lives elsewhere
+  (`UV_PROJECT_ENVIRONMENT`), and on Windows.
+- **Expected outcome:** Tests launch subprocesses with the running interpreter.
+- **Area:** `tests/unit/`
+- **Dependencies:** None
+- **Skills:** Python, pytest
+- **Acceptance criteria:** Use `sys.executable` or an equivalent fixture. `pytest` passes
+  with `UV_PROJECT_ENVIRONMENT=/tmp/some-venv uv run pytest -q`. No production code changes.
+- **Contributor type:** Beginner
+
+### P1-02: Edge-case tests for workspace knowledge ingestion
+
+- **Status:** Implemented feature; additional tests
+- **Description:** Ingestion supports the text suffixes listed in
+  `src/einheri/knowledge/sources.py` (`SUPPORTED_SUFFIXES`, plus `Dockerfile` and
+  `Makefile`). Add regression tests for edge cases: non-UTF-8 and mixed encodings, BOMs,
+  CRLF line endings, empty files, very large files, binary content with a text suffix,
+  symlinks that point outside the workspace, ignored directories, and files that change
+  during indexing.
+- **Expected outcome:** Documented, tested behavior for each case. Any real bug found is
+  filed separately.
+- **Area:** `src/einheri/knowledge/`, `src/einheri/security/workspace_paths.py`,
+  `tests/unit/test_knowledge.py`
+- **Dependencies:** None
+- **Skills:** Python, pytest, file system semantics
+- **Acceptance criteria:** New tests pass without Ollama, using `FakeProvider` in
+  `tests/fixtures/fakes.py`. Symlink-escape tests prove confinement holds.
+- **Contributor type:** Beginner to intermediate
+
+### P1-03: Open WebUI integration acceptance
+
+- **Status:** Implemented endpoint; acceptance not yet recorded
+- **Description:** [docs/integrations/openai-compatible.md](docs/integrations/openai-compatible.md)
+  describes an Open WebUI configuration, but live GUI acceptance has never been recorded.
+  Run it against a local Einheri and document the result.
+- **Expected outcome:** A reproducible acceptance write-up: versions, configuration,
+  streaming and non-streaming chat, model listing, and any unsupported-feature errors seen.
+- **Area:** `docs/integrations/openai-compatible.md`, `docs/release/beta-readiness.md`
+- **Dependencies:** A local Ollama with the default models
+- **Skills:** Docker or Podman, Open WebUI, HTTP debugging
+- **Acceptance criteria:** Documentation is updated with tested versions and exact steps.
+  Incompatibilities are filed as separate issues, not worked around by widening the API
+  surface.
+- **Contributor type:** Intermediate
+
+### P1-04: Platform-specific installation validation
+
+- **Status:** Implemented on Linux; other platforms unverified
+- **Description:** Installation and `ein doctor` have been exercised on Linux, including
+  WSL2. Validate the documented wheel and `uv tool` installation on other distributions
+  and on macOS, and record gaps. Windows is not a supported target today, but findings
+  are welcome.
+- **Expected outcome:** A platform notes section in
+  [docs/getting-started/installation.md](docs/getting-started/installation.md) with the
+  validated versions.
+- **Area:** `docs/getting-started/`
+- **Dependencies:** None
+- **Skills:** Python packaging, the target OS
+- **Acceptance criteria:** Each platform entry lists the OS version, Python version,
+  install method, and `ein doctor` result. Failures have linked issues.
+- **Contributor type:** Beginner to intermediate
+
+### P1-05: Verify container port-publishing guidance
+
+- **Status:** Documentation bug suspected
+- **Description:** [docs/operations/container.md](docs/operations/container.md) suggests
+  `-p 127.0.0.1:8090:8090`. The image's default command binds the server to `127.0.0.1`
+  *inside* the container, which would not be reachable through a port mapping. Confirm the
+  behavior. Then document a safe pattern (host networking, or binding `0.0.0.0` inside the
+  container while publishing only to host loopback) without weakening the loopback-only
+  default for native installs.
+- **Expected outcome:** Container instructions that work as written and keep the API off
+  external interfaces.
+- **Area:** `Dockerfile`, `docs/operations/container.md`, `docs/getting-started/installation.md`
+- **Dependencies:** None
+- **Skills:** Podman or Docker networking
+- **Acceptance criteria:** Each documented `podman run` command is reproduced, and
+  `curl http://127.0.0.1:8090/health` succeeds from the host. The API is not reachable
+  from other hosts. Any `Dockerfile` change is reviewed as security-sensitive.
+- **Contributor type:** Intermediate
+
+### P1-06: Additional MCP integration examples
+
+- **Status:** Implemented feature; more examples
+- **Description:** `examples/mcp-tool/` shows a safe stdio tool imported into Einheri.
+  Add an example of the opposite direction: an external MCP client consuming Einheri's MCP
+  server export (`ein mcp-server`), including how grants control what the client sees.
+- **Expected outcome:** A runnable example that does not import Einheri internals.
+- **Area:** `examples/`, `docs/integrations/mcp.md`
+- **Dependencies:** None
+- **Skills:** MCP Python SDK, async Python
+- **Acceptance criteria:** The example passes `test_python_examples_compile_and_avoid_server_internals`.
+  It demonstrates that an unknown client has zero authority until granted, and the docs
+  index links it.
+- **Contributor type:** Intermediate
+
+### P1-07: Improve Ollama diagnostics in `ein doctor`
+
+- **Status:** Implemented feature; improvement
+- **Description:** `ein doctor` and `scripts/check-ollama.sh` report reachability and
+  configured models. Add actionable diagnostics: Ollama version, configured models missing
+  vs. present (with the exact `ollama pull` command), embedding model dimension mismatch
+  with an existing index, and slow first-token warnings from cold model loads.
+- **Expected outcome:** First-run failures explain themselves.
+- **Area:** `src/einheri/cli/main.py` (`doctor`), `src/einheri/providers/ollama.py`,
+  `docs/getting-started/troubleshooting.md`
+- **Dependencies:** None
+- **Skills:** Python, HTTP, Ollama API
+- **Acceptance criteria:** New checks have unit tests using fake transports (see
+  `tests/integration/test_fake_ollama_transport.py`). `--json` output stays
+  backward-compatible. The troubleshooting guide is updated.
+- **Contributor type:** Intermediate
+
+### P1-08: Reproducible resource-usage and performance benchmarks
+
+- **Status:** Implemented tooling (`ein benchmark`, `ein perf`); no published method
+- **Description:** Document a reproducible benchmark method using the existing commands
+  and publish results for a few reference machines: latency, tokens per second, memory,
+  and indexing throughput for a fixed corpus.
+- **Expected outcome:** `docs/testing/benchmarks.md` with the method, hardware, model
+  versions, and results.
+- **Area:** `docs/testing/`, `src/einheri/cli/main.py` (`benchmark`, `perf`)
+- **Dependencies:** A local Ollama
+- **Skills:** Performance measurement
+- **Acceptance criteria:** Another contributor can reproduce the method. Results include
+  variance, not single runs. No benchmark runs in standard CI.
+- **Contributor type:** Intermediate
+
+### P1-09: Documentation improvements for new users
+
+- **Status:** Ongoing
+- **Description:** Candidate improvements: a glossary of Einheri terms (workspace, grant,
+  approval, profile, alias); more troubleshooting entries from real issues; and a fix for
+  the `gateway/README.md` instruction `uv add 'litellm[proxy]'`, which modifies the
+  project's `pyproject.toml` (an isolated `uv tool` or separate environment is safer).
+- **Expected outcome:** Fewer first-run support questions.
+- **Area:** `docs/`, `gateway/README.md`
+- **Dependencies:** None
+- **Skills:** Technical writing
+- **Acceptance criteria:** Link tests pass, commands are verified, and the docs index is
+  updated.
+- **Contributor type:** Beginner
+
+### P1-10: Developer experience improvements
+
+- **Status:** Ongoing
+- **Description:** Examples: documented shell completion for `ein` (Typer supports it), a
+  `make`-free task summary in CONTRIBUTING.md, and clearer error messages for common
+  configuration mistakes in `src/einheri/config.py`.
+- **Expected outcome:** Faster onboarding for contributors and users.
+- **Area:** `src/einheri/cli/`, `src/einheri/config.py`, `CONTRIBUTING.md`
+- **Dependencies:** None
+- **Skills:** Python, Typer
+- **Acceptance criteria:** Each change is a focused PR with tests for behavior changes.
+- **Contributor type:** Beginner to intermediate
+
+### P1-11: Edge-case coverage for authority and approval paths
+
+- **Status:** Implemented feature; more regression tests
+- **Description:** Add adversarial tests: approval reuse after expiry, approval for a
+  changed precondition, tool-output text that imitates approvals, MCP tool descriptions
+  that claim elevated authority, and compatibility-endpoint requests that try to enable
+  tools.
+- **Expected outcome:** Stronger regression protection for the trust invariants.
+- **Area:** `tests/unit/test_tools.py`, `tests/unit/test_mcp_gateway.py`,
+  `tests/unit/test_streaming.py`, `docs/security/trust-invariants.md`
+- **Dependencies:** None
+- **Skills:** Python, security testing
+- **Acceptance criteria:** Tests pass without network access. Any real bypass is reported
+  privately per [SECURITY.md](SECURITY.md), **not** in a public PR.
+- **Contributor type:** Intermediate to advanced
+
+### P1-12: Scheduled external link checking
+
+- **Status:** Planned
+- **Description:** Add a scheduled or manual workflow (not part of the required PR checks)
+  that checks external links in Markdown files, using standard tooling with minimal
+  third-party actions.
+- **Expected outcome:** Broken external links are reported without making PR CI flaky.
+- **Area:** `.github/workflows/`
+- **Dependencies:** P0a-02
+- **Skills:** GitHub Actions
+- **Acceptance criteria:** Runs on `schedule` and `workflow_dispatch` only, with read-only
+  permissions and SHA-pinned actions.
+- **Contributor type:** Beginner to intermediate
+
+---
+
+## Priority 2: Maintainer-led improvements
+
+Larger changes that need architectural ownership. Contributors are welcome to discuss
+designs in issues first.
+
+### P2-01: Model resource awareness
+
+- **Status:** Planned
+- **Description:** Check available memory and GPU memory against model requirements
+  before routing, and tune `keep_alive` defaults (`EINHERI_*_KEEP_ALIVE`) to avoid
+  thrashing on smaller machines.
+- **Area:** `src/einheri/orchestration/router.py`, `src/einheri/providers/ollama.py`
+- **Dependencies:** P1-08 (benchmarks provide the baseline)
+- **Skills:** Python, Ollama internals, systems performance
+- **Acceptance criteria:** Routing never silently changes authority or cloud eligibility.
+  Resource-based decisions appear in `ein route` output.
+- **Contributor type:** Advanced
+
+### P2-02: Expanded local model compatibility
+
+- **Status:** Planned
+- **Description:** Defaults target `qwen3:4b-instruct`, `qwen3:8b`, and
+  `qwen3-embedding:0.6b`. Build a tested compatibility matrix for other local chat and
+  embedding models, including streaming and grounded-citation behavior.
+- **Area:** `config/`, `docs/getting-started/`, `src/einheri/evaluation/`
+- **Dependencies:** P1-08
+- **Skills:** LLM evaluation
+- **Acceptance criteria:** A documented matrix with pass/fail results per capability.
+- **Contributor type:** Intermediate to advanced
+
+### P2-03: Evidence selection and citation quality
+
+- **Status:** Planned
+- **Description:** Grounded answers cite evidence identifiers (`[K1]`) selected in
+  `src/einheri/orchestration/knowledge_context.py`, and tools return `ToolEvidence`.
+  Improve evidence selection and citation faithfulness, and measure them with the existing
+  retrieval evaluation harness (`src/einheri/evaluation/`). (No separate "evidence engine"
+  component exists today; this item covers these modules.)
+- **Area:** `src/einheri/orchestration/`, `src/einheri/evaluation/`
+- **Dependencies:** None
+- **Skills:** Information retrieval, evaluation design
+- **Acceptance criteria:** Evaluation metrics improve, with no regressions in
+  `tests/unit/test_retrieval_evaluation.py`. Retrieved content still cannot grant
+  authority.
+- **Contributor type:** Advanced
+
+### P2-04: Generic knowledge source adapters
+
+- **Status:** Exploratory design, maintainer-led
+- **Description:** Knowledge comes only from registered local workspace roots today.
+  Design an adapter interface for other *local* sources (for example exported notes or
+  mail archives) that keeps workspace confinement and the untrusted-data treatment of
+  retrieved content.
+- **Area:** `src/einheri/knowledge/`, `docs/architecture/knowledge-lifecycle.md`
+- **Dependencies:** A design document approved by the maintainer
+- **Skills:** Python, security design
+- **Acceptance criteria:** An architecture document is merged before code. Adapters cannot
+  widen confinement, and remote clients cannot select arbitrary sources.
+- **Contributor type:** Advanced
+
+### P2-05: Expanded observability
+
+- **Status:** Planned
+- **Description:** Request correlation and metrics exist (Phase 6D). Consider structured
+  export (for example a Prometheus text endpoint or OpenTelemetry) under the same privacy
+  rules: no prompt text, tool output, secrets, or workspace paths in telemetry.
+- **Area:** `src/einheri/telemetry/`, `docs/architecture/operations.md`
+- **Dependencies:** None
+- **Skills:** Observability, privacy engineering
+- **Acceptance criteria:** Privacy regression tests cover every new exported field.
+  Disabled by default.
+- **Contributor type:** Advanced
+
+### P2-06: Optional live-provider integration test tier
+
+- **Status:** Planned
+- **Description:** Tests that need a running Ollama use the `ollama` pytest marker, which
+  currently selects no tests, and the smoke scripts in `scripts/`. Create a separate,
+  manually dispatched workflow (or self-hosted runner job) that runs live-provider tests
+  with a small model. Standard CI stays provider-free.
+- **Area:** `tests/`, `.github/workflows/`, `scripts/smoke-test.sh`
+- **Dependencies:** P0a-02
+- **Skills:** GitHub Actions, Ollama
+- **Acceptance criteria:** Never a required PR check, and never uses cloud credentials. It
+  is documented in CONTRIBUTING.md.
+- **Contributor type:** Intermediate to advanced
+
+### P2-07: Packaging and distribution decisions
+
+- **Status:** Planned (decisions pending)
+- **Description:** Decide on PyPI publication (preferably Trusted Publishing, with no
+  long-lived tokens), container image publishing (for example GHCR, built from the existing
+  `Dockerfile`), and automated `uv.lock` updates through Dependabot's `uv` ecosystem.
+  None of these happen today.
+- **Area:** `.github/workflows/release.yml`, `.github/dependabot.yml`,
+  `docs/architecture/distribution.md`
+- **Dependencies:** P0b-06
+- **Skills:** Python packaging, OCI images
+- **Acceptance criteria:** Each channel is enabled only after a documented decision, and
+  each has its own least-privilege job.
+- **Contributor type:** Maintainer
+
+### P2-08: Release provenance attestations
+
+- **Status:** Planned
+- **Description:** Add GitHub artifact attestations (SLSA build provenance) for release
+  artifacts, in addition to `SHA256SUMS` and the CycloneDX SBOM.
+- **Area:** `.github/workflows/release.yml`, `docs/release/release-process.md`
+- **Dependencies:** P0b-06
+- **Skills:** Supply-chain security
+- **Acceptance criteria:** `gh attestation verify` succeeds on released artifacts.
+  Additional permissions (`id-token: write`, `attestations: write`) are scoped to the
+  attesting job only.
+- **Contributor type:** Intermediate to advanced
+
+### P2-09: Cross-platform CI matrix
+
+- **Status:** Planned
+- **Description:** CI runs on Linux only. Add macOS once P1-01 and P1-04 make the tests
+  platform-neutral.
+- **Area:** `.github/workflows/ci.yml`
+- **Dependencies:** P1-01, P1-04
+- **Skills:** GitHub Actions
+- **Acceptance criteria:** No platform-specific skips without a linked issue.
+- **Contributor type:** Intermediate
+
+---
+
+## Priority 3: Research and longer-term direction
+
+Exploratory only. These are **not** commitments, and each needs a design discussion before
+any implementation.
+
+### P3-01: Non-text document ingestion (PDF, office formats)
+
+- **Status:** Exploratory
+- **Description:** Ingestion is text-only today. Parsing PDFs or office documents would add
+  dependencies and a parser attack surface. Evaluate options, sandboxing, and whether the
+  parsing should live in an external MCP server instead of the core.
+- **Area:** `src/einheri/knowledge/sources.py`
+- **Dependencies:** P2-04
+- **Skills:** Document parsing, security review
+- **Acceptance criteria:** A design note that compares in-core vs. MCP-based parsing,
+  including a dependency and security assessment.
+- **Contributor type:** Advanced
+
+### P3-02: Broader OpenAI-compatible surface
+
+- **Status:** Exploratory
+- **Description:** Only a documented chat completions subset is supported. Investigate
+  which additional endpoints (for example embeddings) could be offered **without**
+  bypassing host policy. Tool calling through the compatibility layer must stay governed
+  by Einheri.
+- **Area:** `src/einheri/api/`, `docs/integrations/openai-compatible.md`,
+  `docs/architecture/api-compatibility.md`
+- **Dependencies:** P1-03
+- **Skills:** API design, security design
+- **Acceptance criteria:** A design note that maps each candidate endpoint to the trust
+  invariants.
+- **Contributor type:** Advanced
+
+### P3-03: Retrieval quality research
+
+- **Status:** Exploratory
+- **Description:** Evaluate hybrid lexical-plus-vector retrieval and local reranking
+  models using the existing retrieval evaluation harness.
+- **Area:** `src/einheri/knowledge/`, `src/einheri/evaluation/`
+- **Dependencies:** P2-03
+- **Skills:** Information retrieval
+- **Acceptance criteria:** Measured results on the existing evaluation cases, before any
+  default changes.
+- **Contributor type:** Advanced
+
+### P3-04: Audit record verification and export
+
+- **Status:** Exploratory
+- **Description:** Audit records already capture metadata for decisions, approvals, and
+  tool executions. Explore tamper-evident chaining and an export format for external
+  review, while keeping sensitive content out of audit data.
+- **Area:** `src/einheri/storage/`, `docs/security/trust-invariants.md`
+- **Dependencies:** None
+- **Skills:** Security engineering, SQLite
+- **Acceptance criteria:** A design note covering migration impact and backup/restore
+  compatibility.
+- **Contributor type:** Advanced

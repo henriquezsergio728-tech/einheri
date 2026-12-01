@@ -1,0 +1,57 @@
+name: Feature request
+description: Propose a new capability or an improvement to existing behavior.
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Einheri favors small, governed, local-first features. Proposals that change tool
+        authority, approvals, authentication, authorization, MCP grants, cloud routing,
+        workspace confinement, or privacy need maintainer discussion before any code is
+        written. See [CONTRIBUTING.md](https://github.com/henriquezsergio728-tech/einheri/blob/main/CONTRIBUTING.md)
+        and [TODO.md](https://github.com/henriquezsergio728-tech/einheri/blob/main/TODO.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, interface (CLI, API, SDK, MCP), and configuration.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: authority
+    attributes:
+      label: Does this change who or what can authorize actions?
+      description: For example new tools, new mutation paths, new grants, cloud use, or wider workspace access.
+      options:
+        - "No"
+        - "Yes"
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: authority-detail
+    attributes:
+      label: Authority and security considerations
+      description: If you answered Yes or Not sure, explain how host policy stays in control (MODEL PROPOSES, HOST AUTHORIZES, EXECUTOR ACTS, AUDIT RECORDS).
+  - type: input
+    id: todo
+    attributes:
+      label: Related TODO.md item
+      description: For example P1-03, if this matches an existing backlog item.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I am willing to implement this and submit a DCO-signed pull request.

@@ -1,0 +1,104 @@
+name: Bug report
+description: Report incorrect behavior in Einheri. Not for security vulnerabilities.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug.
+
+        **Security issues do not belong here.** If the bug lets a prompt, retrieved
+        knowledge, tool output, MCP metadata, or a client gain authority it should not
+        have, or exposes secrets or private data, report it privately as described in
+        [SECURITY.md](https://github.com/henriquezsergio728-tech/einheri/blob/main/SECURITY.md).
+
+        Remove API keys, tokens, private paths, and document contents from everything
+        you paste.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the incorrect behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands, requests, or code. Fake providers or a small local model are ideal.
+      placeholder: |
+        1. ein init --name demo
+        2. ein ask "..." --model local-fast
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected surface
+      multiple: true
+      options:
+        - CLI (ein)
+        - Native HTTP API / streaming
+        - OpenAI-compatible endpoint
+        - Python SDK
+        - Workspace knowledge / ingestion
+        - Native tools / approvals
+        - MCP client (import)
+        - MCP server (export)
+        - Cloud routing / LiteLLM gateway
+        - Backup / migrations
+        - Container / systemd
+        - Packaging / installation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Einheri version
+      description: Output of `ein --version`, or the commit SHA for a source checkout.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, install method (wheel, uv tool, container, source), Ollama version and models, cloud enabled or not.
+      placeholder: |
+        OS: Ubuntu 24.04
+        Python: 3.12
+        Install: uv tool install einheri-0.1.0-py3-none-any.whl
+        Ollama: 0.x, qwen3:4b-instruct
+        Cloud: disabled
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`ein doctor` output"
+      description: Redact anything sensitive.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or error output
+      description: Redact secrets, prompt text you consider private, and absolute paths.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: This is not a security vulnerability (those go through SECURITY.md).
+          required: true
+        - label: I removed secrets and private data from this report.
+          required: true
+        - label: I searched existing issues for duplicates.
+          required: true
