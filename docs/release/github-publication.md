@@ -6,7 +6,7 @@ never changes repository settings, visibility, or remotes.
 
 Repository: <https://github.com/henriquezsergio728-tech/einheri>
 
-The repository currently exists as **private**, with `main` and the `einheri-phase6a` …
+The repository has been **public** since 2026-12-01, with `main` and the `einheri-phase6a` …
 `einheri-phase6f` tags pushed. Codeberg (`https://codeberg.org/Serge728/einheri`) stays a
 push-synced secondary mirror.
 
@@ -153,18 +153,18 @@ Resolve before changing visibility:
   copyright for both projects and licenses the extracted code under MIT (`P0a-04`).
 - Done: the maintainer accepts that historical commits publish the author's name and email
   address (`P0a-05`).
-- Done: the local link test passed in CI. Remaining: check manually that README relative
-  links and the architecture diagram render in the GitHub UI (`P0a-06`).
+- Done: the local link test passed in CI. The README render was checked on 2026-12-01: all 28
+  relative links resolve, all 19 in-page anchors exist, the diagram is intact, and the CI
+  badge shows `passing` (`P0a-06`).
 
-The private vulnerability reporting link in SECURITY.md does not work yet. It starts
-working in step 8. Until then, SECURITY.md's fallback channel, the maintainer email,
-applies.
+The private vulnerability reporting link in SECURITY.md started working at step 8. The
+maintainer email remains the fallback channel.
 
 ---
 
 ## Part B: Visibility Change
 
-### 7. Change Visibility to Public
+### 7. Change Visibility to Public (done 2026-12-01)
 
 Only after every `P0a` item in [TODO.md](../../TODO.md) is resolved:
 
@@ -175,7 +175,7 @@ Only after every `P0a` item in [TODO.md](../../TODO.md) is resolved:
 
 ## Part C: After Public, Before Announcement
 
-### 8. Vulnerability Reporting and Security Features (`P0b-01`, `P0b-05`)
+### 8. Vulnerability Reporting and Security Features (`P0b-01`, `P0b-05`, done 2026-12-01)
 
 Settings → Security (Code security and analysis):
 
@@ -188,7 +188,11 @@ Settings → Security (Code security and analysis):
 From a non-collaborator account, confirm that the advisory form opens. Then confirm or
 edit the best-effort targets stated in SECURITY.md.
 
-### 9. Protect `main` with a Ruleset and Required Checks (`P0b-02`)
+Recorded 2026-12-01: private vulnerability reporting is enabled. Secret scanning and push
+protection are enabled, with 0 open alerts. Dependabot alerts and Dependabot security
+updates are enabled.
+
+### 9. Protect `main` with a Ruleset and Required Checks (`P0b-02`, done 2026-12-01)
 
 Settings → Rules → Rulesets → New branch ruleset:
 
@@ -201,14 +205,34 @@ Settings → Rules → Rulesets → New branch ruleset:
 - Require linear history (optional, matching the current history)
 - Bypass list: repository admin only, for emergencies
 
-### 10. Tag Ruleset (`P0b-03`)
+Recorded 2026-12-01: ruleset `main` (ID `28448331`) is active.
+
+- A pull request is required, with 0 approvals.
+- The 4 required checks above are pinned to the GitHub Actions app.
+- Admins can bypass only through pull requests.
+- A direct push to `main` was rejected with `GH013`.
+- Merge method: **rebase only** (Settings → General → Pull Requests). DCO-checked commits
+  land on `main` individually, with their `Signed-off-by` trailers preserved. Merge commits
+  and squash merges are disabled.
+
+### 10. Tag Rulesets (`P0b-03`, done 2026-12-01)
 
 Settings → Rules → Rulesets → New tag ruleset:
 
 - Target: `v*` and `einheri-phase*`
 - Restrict creations (maintainers only, for `v*`), updates, and deletions
 
-### 11. Release Environment (`P0b-04`)
+Recorded 2026-12-01:
+
+- `tags-immutable` (ID `28448332`, **no bypass**) blocks deletion, update, and force push
+  for `v*` and `einheri-phase*` tags.
+- `release-tag-creation` (ID `28448334`) allows only admins to create `v*` tags.
+
+Because `tags-immutable` has no bypass, a pushed `v*` tag can never be deleted or moved.
+Push a release tag only after its commit is final. Recover from a failed release by
+releasing a new version.
+
+### 11. Release Environment (`P0b-04`, done 2026-12-01)
 
 The release workflow ([release process](release-process.md)) needs no secrets. Its
 `publish` job, the only job with `contents: write`, runs in the `release` environment.
@@ -223,7 +247,11 @@ Settings → Environments → New environment `release`:
 PyPI publishing, container registry publishing, and attestations are not configured
 (`TODO.md` `P2-07`, `P2-08`).
 
-### 12. Create the Initial GitHub Release (`P0b-06`)
+Recorded 2026-12-01: the `release` environment exists, with deployments restricted to `v*` tags
+and no required reviewers. The workflow creates the draft without an approval pause.
+Review happens on the draft before publishing.
+
+### 12. Create the Initial GitHub Release (`P0b-06`, in progress)
 
 Follow [release process](release-process.md):
 

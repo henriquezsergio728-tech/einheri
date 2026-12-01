@@ -137,9 +137,12 @@ free. So:
 
 #### P0a-06: Local documentation link check
 
-- **Status:** Partially done (2026-11-30). The link test passed in CI (P0a-02 runs). Remaining:
-  a manual check that the README, including the architecture diagram, and its relative
-  links render correctly in the GitHub UI.
+- **Status:** Done (2026-12-01). The link test passed in CI (P0a-02 runs). The README render was
+  checked against GitHub's rendered README on `main`:
+  - all 28 relative links resolve
+  - all 19 in-page anchors exist
+  - the architecture diagram renders intact in a code block
+  - the CI badge shows `passing`
 - **Description:** `tests/unit/test_phase6f_adoption.py` verifies local Markdown links in
   root Markdown files, `docs/`, `examples/`, and `.github/`, and runs in CI. External links
   that only resolve once the repository is public (the advisory form, badges) are checked
@@ -173,7 +176,9 @@ free. So:
 
 #### P0b-01: Enable private vulnerability reporting and confirm targets
 
-- **Status:** Planned
+- **Status:** Done (2026-12-01). The repository is public, and private vulnerability reporting is
+  enabled. SECURITY.md states the 7-day and 90-day best-effort targets, as the maintainer
+  chose, with the maintainer email as the fallback channel.
 - **Description:** [SECURITY.md](SECURITY.md) directs reporters to GitHub private
   vulnerability reporting, which is available once the repository is public. SECURITY.md
   states best-effort targets (acknowledge within 7 days, 90-day disclosure window) that
@@ -189,7 +194,16 @@ free. So:
 
 #### P0b-02: `main` ruleset with required checks
 
-- **Status:** Planned
+- **Status:** Done (2026-12-01). Ruleset `main` (ID `28448331`) is active on the default branch.
+  - It blocks deletion and force pushes, and requires a pull request with 0 approvals,
+    stale-review dismissal, and resolved conversations.
+  - Its 4 required checks (`Quality (Python 3.12)`, `Quality (Python 3.13)`,
+    `Build distributions`, `Commit checks (DCO and whitespace)`) are pinned to the GitHub
+    Actions app.
+  - Admins can bypass it only through pull requests. A direct push to `main` was rejected
+    with `GH013`.
+  - The repository allows only rebase merging, so DCO-checked commits land on `main`
+    individually, with their sign-off trailers preserved.
 - **Description:** Require pull requests and the CI checks before merging into `main`, and
   block force-pushes and deletion.
 - **Expected outcome:** External contributions can only land through reviewed, green PRs.
@@ -204,7 +218,12 @@ free. So:
 
 #### P0b-03: Tag ruleset
 
-- **Status:** Planned
+- **Status:** Done (2026-12-01).
+  - `tags-immutable` (ID `28448332`, no bypass) blocks deletion, update, and force push for
+    `v*` and `einheri-phase*` tags.
+  - `release-tag-creation` (ID `28448334`) restricts creation of `v*` tags to admins.
+  - A pushed `v*` tag cannot be deleted or moved, even by an admin. A failed release is
+    fixed with a new version, not by retagging.
 - **Description:** Protect `v*` and `einheri-phase*` tags. Only maintainers may create
   `v*` tags, and nobody may update or delete existing tags.
 - **Expected outcome:** Release tags cannot be created by contributors or moved after
@@ -218,7 +237,10 @@ free. So:
 
 #### P0b-04: `release` environment
 
-- **Status:** Planned
+- **Status:** Done (2026-12-01). The `release` environment exists, and deployments are restricted to
+  `v*` tags. There are no required reviewers, so the draft release is created without a
+  manual approval step. The draft itself stays unpublished until the maintainer reviews
+  it.
 - **Description:** `.github/workflows/release.yml` runs its `publish` job in the `release`
   environment. Create it with deployment restricted to `v*` tags, and optionally require
   the maintainer as reviewer.
@@ -233,7 +255,8 @@ free. So:
 
 #### P0b-05: Secret scanning and push protection
 
-- **Status:** Planned
+- **Status:** Done (2026-12-01). Secret scanning and push protection are enabled, with 0 open alerts.
+  Dependabot alerts and Dependabot security updates are enabled.
 - **Description:** Enable secret scanning and push protection, plus the dependency graph,
   Dependabot alerts, and Dependabot security updates.
 - **Expected outcome:** GitHub independently confirms the local history scan, and blocks
@@ -247,7 +270,9 @@ free. So:
 
 #### P0b-06: First `v0.1.0` release
 
-- **Status:** Planned
+- **Status:** In progress (2026-12-01). The release PR moves the changelog into
+  `## 0.1.0 - 2026-12-01`, and `scripts/check-release-tag.py v0.1.0` passes locally.
+  Remaining: merge the PR, push the tag, review the draft, and publish.
 - **Description:** `release.yml` requires a `## 0.1.0` section in `CHANGELOG.md` and a
   `v0.1.0` tag on `main`. It reruns CI, builds and verifies artifacts, and creates a
   **draft** prerelease that the maintainer reviews and publishes.
