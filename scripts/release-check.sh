@@ -15,4 +15,5 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 rm -rf dist
 uv build
+uv run python scripts/verify-dist.py dist
 uv run python -m einheri.release --dist dist --commit "$(git rev-parse HEAD)" "${dirty_args[@]}"

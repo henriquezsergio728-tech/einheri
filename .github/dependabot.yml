@@ -1,0 +1,15 @@
+# Dependabot keeps the pinned GitHub Actions SHAs current.
+# Python dependencies are managed through uv.lock and updated deliberately by maintainers
+# (see TODO.md P2-07 before enabling automated Python updates).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns: ["*"]

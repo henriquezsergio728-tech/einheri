@@ -1,0 +1,179 @@
+# Standard CI for Einheri.
+#
+# This pipeline never needs a running Ollama server, model weights, a GPU, cloud
+# credentials, or live MCP servers. Tests that need those services are marked
+# `ollama` (see pyproject.toml) or are run as manual smoke scripts under scripts/.
+#
+# The quality job runs the same commands as CONTRIBUTING.md and scripts/release-check.sh.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # Reused by release.yml so tagged releases run exactly the same gates.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.13.10"
+  UV_PYTHON_DOWNLOADS: never
+  UV_NO_PROGRESS: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  quality:
+    name: Quality (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    env:
+      # uv run otherwise follows .python-version (3.12) and would silently re-sync.
+      UV_PYTHON: ${{ matrix.python-version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv
+        run: |
+          python -m pip install --disable-pip-version-check "uv==${UV_VERSION}"
+          echo "UV_CACHE_DIR=${RUNNER_TEMP}/uv-cache" >> "${GITHUB_ENV}"
+
+      - name: Restore uv cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-py${{ matrix.python-version }}-
+
+      - name: Install dependencies from uv.lock
+        run: uv sync --locked --extra dev
+
+      - name: Ruff lint
+        run: uv run --locked ruff check .
+
+      - name: Ruff format check
+        run: uv run --locked ruff format --check .
+
+      - name: Pytest
+        run: uv run --locked pytest -q
+
+      - name: Compile check
+        run: uv run --locked python -m compileall -q src
+
+      - name: Whitespace check
+        run: git diff --check
+
+      - name: Verify tests left the working tree clean
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            echo "::error::The quality gates modified or created tracked/unignored files."
+            exit 1
+          fi
+
+      - name: Prune uv cache
+        if: always()
+        run: uv cache prune --ci
+
+  build:
+    name: Build distributions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        run: |
+          python -m pip install --disable-pip-version-check "uv==${UV_VERSION}"
+          echo "UV_CACHE_DIR=${RUNNER_TEMP}/uv-cache" >> "${GITHUB_ENV}"
+
+      - name: Restore uv cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-py3.12-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-py3.12-
+
+      - name: Install runtime dependencies from uv.lock
+        run: uv sync --locked
+
+      - name: Build wheel and sdist
+        run: uv build --out-dir dist
+
+      - name: Verify package artifacts
+        run: uv run --locked python scripts/verify-dist.py dist
+
+      - name: Install wheel into a clean environment and smoke test the CLI
+        run: |
+          uv venv "${RUNNER_TEMP}/wheel-smoke"
+          uv pip install --python "${RUNNER_TEMP}/wheel-smoke/bin/python" dist/*.whl
+          cd "${RUNNER_TEMP}"
+          XDG_CONFIG_HOME="${RUNNER_TEMP}/xdg/config" \
+          XDG_DATA_HOME="${RUNNER_TEMP}/xdg/data" \
+          XDG_CACHE_HOME="${RUNNER_TEMP}/xdg/cache" \
+            "${RUNNER_TEMP}/wheel-smoke/bin/ein" --version
+
+      - name: Generate checksums, SBOM, and manifest
+        run: uv run --locked python -m einheri.release --dist dist --commit "${GITHUB_SHA}"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: einheri-dist-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Prune uv cache
+        if: always()
+        run: uv cache prune --ci
+
+  commits:
+    name: Commit checks (DCO and whitespace)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull request history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check DCO sign-off and whitespace on pull request commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/check-commits.sh "${BASE_SHA}" "${HEAD_SHA}"
