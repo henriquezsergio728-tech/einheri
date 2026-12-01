@@ -34,10 +34,10 @@ items gate the announcement (see [GitHub publication](github-publication.md)).
 - [x] Code of Conduct published ([CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md), Contributor Covenant 2.1)
 - [x] Code of Conduct enforcement contact designated (`P0a-01`)
 - [x] security policy published ([SECURITY.md](../../SECURITY.md)): GitHub private vulnerability reporting is primary, and the maintainer email is the fallback
-- [ ] private vulnerability reporting enabled after the repository is public, best-effort targets confirmed (`P0b-01`)
+- [x] repository public; private vulnerability reporting enabled; best-effort targets stated (2026-12-01, `P0b-01`)
 - [x] issue templates, pull request template, and contribution backlog published
 - [x] repository description, topics, and labels configured (`P0a-03`)
-- [ ] README render check in the GitHub UI (`P0a-06`; the CI link test already passes)
+- [x] README render check in the GitHub UI: links, anchors, diagram, and badge (2026-12-01, `P0a-06`)
 - [ ] public announcement/release notes require maintainer approval (`P0b-07`)
 
 These do not block a technical beta candidate, but they block broader public community
@@ -48,7 +48,10 @@ launch.
 - [x] CI workflow defined (`.github/workflows/ci.yml`): quality gates on Python 3.12 and 3.13, distribution build and verification, DCO check
 - [x] release workflow defined (`.github/workflows/release.yml`): tag validation, gates, artifacts, checksums, SBOM, draft GitHub Release
 - [x] first CI run on `main` passes on GitHub, and the DCO check is verified on a pull request (`P0a-02`)
-- [ ] `main` branch ruleset requires CI checks, after the repository is public (`P0b-02`)
+- [x] `main` ruleset `28448331` requires a PR and the 4 CI checks; rebase-only merging (2026-12-01, `P0b-02`)
+- [x] tag rulesets: `tags-immutable` `28448332` and `release-tag-creation` `28448334` (2026-12-01, `P0b-03`)
+- [x] `release` environment restricted to `v*` tags (2026-12-01, `P0b-04`)
+- [x] secret scanning and push protection enabled (0 alerts); Dependabot alerts and security updates enabled (2026-12-01, `P0b-05`)
 - [ ] release workflow passes for the first `v0.1.0` tag (`P0b-06`)
 
 ## Optional Enhancements
@@ -56,4 +59,4 @@ launch.
 - [ ] live Open WebUI GUI acceptance (`P1-03`)
 - [ ] recorded demo or screenshots
 - [ ] packaged release artifacts attached to the first GitHub Release (`P0b-06`)
-- [x] CI badge in README (renders once the repository is public)
+- [x] CI badge in README (renders `passing` publicly)
