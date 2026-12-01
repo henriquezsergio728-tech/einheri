@@ -501,6 +501,36 @@ starting, so work is not duplicated.
   permissions and SHA-pinned actions.
 - **Contributor type:** Beginner to intermediate
 
+### P1-13: Scheduled CI against the latest allowed dependencies
+
+- **Status:** Planned
+- **Description:** CI installs only from `uv.lock`, but users install the wheel against the
+  newest versions `pyproject.toml` allows. That gap let a regression reach `v0.1.0`.
+  PyJWT 2.14 added an unknown-`kid` refresh cooldown that broke JWKS key rotation in the
+  MCP server's JWKS token verification (`src/einheri/mcp_server/auth.py`). The locked
+  PyJWT 2.13.0 passed CI, while installs of the released wheel resolved PyJWT 2.15.1. Add
+  a scheduled job that resolves dependencies without the lockfile and runs the test suite,
+  so upstream behavior changes surface before a release.
+- **Expected outcome:** Breakage from new upstream releases is reported within days,
+  instead of after a user installs a release.
+- **Area:** `.github/workflows/`, `pyproject.toml` (dependency ranges)
+- **Dependencies:** P0a-02
+- **Skills:** GitHub Actions, uv, Python packaging
+- **Acceptance criteria:**
+  - Runs on `schedule` (for example weekly) and `workflow_dispatch` only. It is never a
+    required pull request check.
+  - Installs without `uv.lock`, at the highest versions allowed by `pyproject.toml`, on
+    Python 3.12 and 3.13. For example, run
+    `uv pip install --resolution highest -e '.[dev]'` in a fresh virtual environment.
+  - Runs `pytest -q` and prints the resolved versions (for example `uv pip freeze`), so a
+    failure can be traced to the upstream release that caused it.
+  - Uses read-only `permissions` and SHA-pinned `actions/*` only, needs no secrets, and
+    does not modify or commit `uv.lock`.
+  - Failures are visible to the maintainer (failed scheduled runs notify the workflow
+    owner), and each one is triaged into an issue that either pins a range or fixes
+    Einheri.
+- **Contributor type:** Intermediate
+
 ---
 
 ## Priority 2: Maintainer-led improvements
