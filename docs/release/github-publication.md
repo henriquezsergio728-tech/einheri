@@ -7,8 +7,8 @@ never changes repository settings, visibility, or remotes.
 Repository: <https://github.com/henriquezsergio728-tech/einheri>
 
 The repository currently exists as **private**, with `main` and the `einheri-phase6a` …
-`einheri-phase6f` tags pushed. Codeberg (`https://codeberg.org/Serge728/einheri`) is a
-secondary mirror.
+`einheri-phase6f` tags pushed. Codeberg (`https://codeberg.org/Serge728/einheri`) stays a
+push-synced secondary mirror.
 
 ## Why the Order Matters
 
@@ -36,7 +36,7 @@ step 9.
 Done (private). For reference, an empty repository must be created **without** a README,
 license, or `.gitignore`, so the existing history can be pushed unchanged.
 
-### 2. Description, Topics, Website, and Labels (`P0a-03`)
+### 2. Description, Topics, Website, and Labels (`P0a-03`, done 2026-11-30)
 
 Settings → General, or the gear icon next to **About**:
 
@@ -55,7 +55,7 @@ that do not exist.
 - `bug`, `enhancement`, `documentation`, `security-hardening`, `needs-triage`
 - optionally `good first issue` and `help wanted`
 
-### 3. Preserve Git History and Tags; Mirror Policy (`P0a-07`)
+### 3. Preserve Git History and Tags; Mirror Policy (`P0a-07`, decided)
 
 Never rewrite history or move existing tags. If a remote needs to be set up again, for
 example from a fresh clone, use these commands. They are listed here and were **not** run
@@ -75,7 +75,8 @@ git ls-remote --heads --tags origin
 git rev-parse main
 ```
 
-To mirror `main` and tags to Codeberg after changes land on GitHub:
+Decided: Codeberg stays a **mirror**. GitHub is the source of truth, and changes land on
+GitHub first. To mirror `main` and tags to Codeberg after changes land on GitHub:
 
 ```bash
 git fetch origin
@@ -83,31 +84,36 @@ git push codeberg origin/main:refs/heads/main
 git push codeberg --tags
 ```
 
-The Codeberg-only `windows` branch is not pushed to GitHub. Decide whether the mirror is
-push-synced or archived with a pointer to GitHub, and whether to delete `windows`
-(`P0a-07`).
+Do not accept pull requests or push commits on Codeberg directly. The Codeberg-only
+`windows` branch (identical to `main` at `cf9db37`) is not pushed to GitHub and is left
+as-is.
 
-### 4. Actions Settings and First CI Run (`P0a-02`)
+### 4. Actions Settings and First CI Run (`P0a-02`, done 2026-11-30)
 
 Settings → Actions → General:
 
-- Actions permissions: allow actions created by GitHub. CI uses only `actions/*`, pinned to
-  commit SHAs.
+- Actions permissions: allow only actions created by GitHub, and require actions to be
+  pinned to a full-length commit SHA. Configured. CI uses only `actions/*`.
 - Workflow permissions: **Read repository contents** (default `GITHUB_TOKEN` read-only).
   Workflows elevate per job where needed.
 - Fork pull request workflows: require approval for first-time contributors.
 - Do not allow GitHub Actions to create or approve pull requests.
 
-Then push the commit that adds `.github/workflows/` to `main`, and confirm:
+Then push the commit that adds `.github/workflows/` to `main`, and confirm the following.
+All of it was verified on 2026-11-30.
 
-- The `CI` run on `main` is green. Note the job names, which step 9 requires:
-  - `Quality (Python 3.12)`
-  - `Quality (Python 3.13)`
-  - `Build distributions`
-  - `Commit checks (DCO and whitespace)` (pull requests only)
-- A manual `workflow_dispatch` run passes.
+- The `CI` run on `main` is green: push run `46568074319` on `2cb9576`.
+- A manual `workflow_dispatch` run passes: run `46568795014`.
 - A test pull request with an unsigned commit fails `Commit checks`, and passes after
-  `git rebase --signoff`.
+  `git rebase --signoff`. On PR #2, `b1d696e` failed with "Missing DCO sign-off", and
+  `6140171` passed all 4 checks.
+
+Required check names for step 9:
+
+- `Quality (Python 3.12)`
+- `Quality (Python 3.13)`
+- `Build distributions`
+- `Commit checks (DCO and whitespace)` (runs on pull requests only)
 
 Do **not** push a `v*` tag yet. The first release is step 12.
 
@@ -141,16 +147,18 @@ Already in the repository:
 
 Resolve before changing visibility:
 
-- Replace the enforcement-contact placeholder in `CODE_OF_CONDUCT.md` (`P0a-01`).
-- Confirm the license and provenance basis for the extracted Valhalla history
-  (`P0a-04`).
-- Review the history scan and accept that every historical commit publishes the author's
-  name and email address (`P0a-05`).
-- Confirm the local link test passes in CI, and that README relative links and the
-  architecture diagram render in the GitHub UI (`P0a-06`).
+- Done: `CODE_OF_CONDUCT.md` names the maintainer's email as the enforcement contact
+  (`P0a-01`).
+- Done: license basis recorded in [provenance](../provenance.md). Serge728 holds the
+  copyright for both projects and licenses the extracted code under MIT (`P0a-04`).
+- Done: the maintainer accepts that historical commits publish the author's name and email
+  address (`P0a-05`).
+- Done: the local link test passed in CI. Remaining: check manually that README relative
+  links and the architecture diagram render in the GitHub UI (`P0a-06`).
 
 The private vulnerability reporting link in SECURITY.md does not work yet. It starts
-working in step 8.
+working in step 8. Until then, SECURITY.md's fallback channel, the maintainer email,
+applies.
 
 ---
 

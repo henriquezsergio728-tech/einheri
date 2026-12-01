@@ -36,6 +36,12 @@ CLI: `ein`
 
 Environment prefix: `EINHERI_`
 
+## License Basis
+
+Serge728 holds the copyright for both projects and licenses the extracted code under MIT; see [LICENSE](../LICENSE).
+
+## Origin
+
 Einheri began as a history-preserving extraction of Valhalla's governed AI
 service. The original Valhalla AI implementation remains in the Valhalla
 repository and continues to operate independently.

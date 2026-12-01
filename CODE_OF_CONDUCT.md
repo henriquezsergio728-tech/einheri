@@ -1,9 +1,5 @@
 # Contributor Covenant Code of Conduct
 
-> **Publication blocker:** the enforcement contact below has not been designated yet.
-> Until a maintainer publishes a contact method here, the Code of Conduct cannot be
-> enforced through a private channel. See [TODO.md](TODO.md) item `P0a-01`.
-
 ## Our Pledge
 
 We as members, contributors, and leaders pledge to make participation in our
@@ -64,7 +60,7 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement at
-**[ENFORCEMENT CONTACT NOT YET DESIGNATED — maintainer must provide before public launch]**.
+[henriquezsergio728@gmail.com](mailto:henriquezsergio728@gmail.com).
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

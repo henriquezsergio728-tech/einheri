@@ -32,10 +32,12 @@ Priority 0 in [TODO.md](../../TODO.md). `P0a` items gate the visibility change, 
 items gate the announcement (see [GitHub publication](github-publication.md)).
 
 - [x] Code of Conduct published ([CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md), Contributor Covenant 2.1)
-- [ ] Code of Conduct requires an explicit enforcement contact (`P0a-01`)
-- [x] security policy published ([SECURITY.md](../../SECURITY.md)) using GitHub private vulnerability reporting
+- [x] Code of Conduct enforcement contact designated (`P0a-01`)
+- [x] security policy published ([SECURITY.md](../../SECURITY.md)): GitHub private vulnerability reporting is primary, and the maintainer email is the fallback
 - [ ] private vulnerability reporting enabled after the repository is public, best-effort targets confirmed (`P0b-01`)
 - [x] issue templates, pull request template, and contribution backlog published
+- [x] repository description, topics, and labels configured (`P0a-03`)
+- [ ] README render check in the GitHub UI (`P0a-06`; the CI link test already passes)
 - [ ] public announcement/release notes require maintainer approval (`P0b-07`)
 
 These do not block a technical beta candidate, but they block broader public community
@@ -45,7 +47,7 @@ launch.
 
 - [x] CI workflow defined (`.github/workflows/ci.yml`): quality gates on Python 3.12 and 3.13, distribution build and verification, DCO check
 - [x] release workflow defined (`.github/workflows/release.yml`): tag validation, gates, artifacts, checksums, SBOM, draft GitHub Release
-- [ ] first CI run on `main` passes on GitHub (`P0a-02`)
+- [x] first CI run on `main` passes on GitHub, and the DCO check is verified on a pull request (`P0a-02`)
 - [ ] `main` branch ruleset requires CI checks, after the repository is public (`P0b-02`)
 - [ ] release workflow passes for the first `v0.1.0` tag (`P0b-06`)
 

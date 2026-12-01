@@ -40,7 +40,8 @@ free. So:
 
 #### P0a-01: Designate a Code of Conduct enforcement contact
 
-- **Status:** Planned
+- **Status:** Done (2026-11-30). The maintainer's existing email is the enforcement contact in
+  `CODE_OF_CONDUCT.md`.
 - **Description:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) is Contributor Covenant 2.1 with
   the enforcement contact left as an explicit placeholder. A private contact method is
   needed before conduct reports can be handled.
@@ -56,7 +57,14 @@ free. So:
 
 #### P0a-02: First CI run on `main`
 
-- **Status:** Planned
+- **Status:** Done (2026-11-30). Evidence:
+  - The push run `46568074319` and the `workflow_dispatch` run `46568795014` on `2cb9576`
+    succeeded.
+  - On PR #2, unsigned commit `b1d696e` failed `Commit checks (DCO and whitespace)` with
+    "Missing DCO sign-off". After `git rebase --signoff`, `6140171` passed all 4 checks.
+  - Actions are restricted to GitHub-owned actions, with SHA pinning required.
+  - The check names to require in P0b-02 are `Quality (Python 3.12)`,
+    `Quality (Python 3.13)`, `Build distributions`, and `Commit checks (DCO and whitespace)`.
 - **Description:** `.github/workflows/ci.yml` was validated locally only: YAML structure,
   actionlint, commands, and scripts. It has not run on GitHub. The first runs must confirm
   caching, the Python 3.12/3.13 matrix, artifact upload, and the DCO job on a pull request.
@@ -73,7 +81,9 @@ free. So:
 
 #### P0a-03: Configure repository metadata and labels
 
-- **Status:** Planned
+- **Status:** Done (2026-11-30). Verified with `gh`: the description matches `pyproject.toml`; the
+  topics `ai`, `ai-governance`, `fastapi`, `llm`, `local-first`, `mcp`, `ollama`, and
+  `python` are set; Projects and Wiki are disabled; and all 7 labels exist.
 - **Description:** Set the description, topics, and optional website. Create the labels the
   issue forms apply (`bug`, `enhancement`, `documentation`, `security-hardening`,
   `needs-triage`) and optionally `good first issue` and `help wanted`. GitHub silently
@@ -89,7 +99,10 @@ free. So:
 
 #### P0a-04: Verify license and provenance of the extracted history
 
-- **Status:** Planned
+- **Status:** Done (2026-11-30). Valhalla's extraction commit `f231f967` has no LICENSE file or
+  license metadata, so MIT is not inherited from Valhalla. Instead, the copyright holder
+  (Serge728, owner of both projects) licenses the extracted code under MIT. Recorded in
+  `docs/provenance.md`.
 - **Description:** Einheri's history begins with commits extracted from Valhalla
   (`services/ai`; see [docs/provenance.md](docs/provenance.md)). Before publication, confirm
   that the copyright holder of that Valhalla code agrees to its publication under MIT, and
@@ -106,7 +119,8 @@ free. So:
 
 #### P0a-05: Accept history contents and author-email exposure
 
-- **Status:** Planned
+- **Status:** Done (2026-11-30). The maintainer accepts that the author email is visible in the
+  history.
 - **Description:** A local scan of all history found no credentials, databases, model
   weights, or caches. The only private-key strings are test fixtures. Every historical
   commit carries the author's name and email address. Both become public with the
@@ -123,7 +137,9 @@ free. So:
 
 #### P0a-06: Local documentation link check
 
-- **Status:** Implemented
+- **Status:** Partially done (2026-11-30). The link test passed in CI (P0a-02 runs). Remaining:
+  a manual check that the README, including the architecture diagram, and its relative
+  links render correctly in the GitHub UI.
 - **Description:** `tests/unit/test_phase6f_adoption.py` verifies local Markdown links in
   root Markdown files, `docs/`, `examples/`, and `.github/`, and runs in CI. External links
   that only resolve once the repository is public (the advisory form, badges) are checked
@@ -138,7 +154,9 @@ free. So:
 
 #### P0a-07: Decide mirror policy for Codeberg and stale branches
 
-- **Status:** Planned
+- **Status:** Decided (2026-11-30). Codeberg stays a push-synced mirror of GitHub. The remaining
+  action is to update the Codeberg description to point to GitHub when the repository goes
+  public (step 13 of the publication guide).
 - **Description:** GitHub is now primary and Codeberg is a secondary mirror. The Codeberg
   `windows` branch (identical to `main` at `cf9db37`) was not pushed to GitHub. Decide
   whether the mirror is push-synced or archived with a pointer to GitHub, and whether the

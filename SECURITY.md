@@ -35,12 +35,10 @@ Report privately through GitHub private vulnerability reporting:
    (repository **Security** tab, then **Report a vulnerability**).
 2. Fill in the advisory form. Only you and the maintainers can see it.
 
-If that link says private reporting is unavailable, the repository owner has not enabled it
-yet. Do not fall back to a public issue. Open a minimal public issue that says only
-"I need a private security contact" without any technical detail, and a maintainer will
-arrange a private channel.
-
-There is currently no security email address.
+Private vulnerability reporting is the primary channel. If it is unavailable (for example,
+the link says private reporting is not enabled), email the maintainer instead at
+[henriquezsergio728@gmail.com](mailto:henriquezsergio728@gmail.com). Use a subject line starting with `[einheri security]`.
+Do not fall back to a public issue.
 
 ## What to Include
 
