@@ -12,3 +12,8 @@ dist
 tests
 docs
 scripts
+.github
+.uv-cache
+.mypy_cache
+*.gguf
+*.safetensors

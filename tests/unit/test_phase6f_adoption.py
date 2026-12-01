@@ -29,10 +29,10 @@ def test_documentation_index_targets_exist():
 def test_local_markdown_links_resolve():
     missing = []
     markdown_files = [
-        ROOT / "README.md",
-        ROOT / "CONTRIBUTING.md",
+        *ROOT.glob("*.md"),
         *ROOT.glob("docs/**/*.md"),
         *ROOT.glob("examples/**/*.md"),
+        *ROOT.glob(".github/**/*.md"),
     ]
     for path in sorted(markdown_files):
         text = path.read_text(encoding="utf-8")
@@ -117,6 +117,9 @@ def test_active_identity_residue_absent_from_runtime_and_examples():
         *ROOT.glob("examples/**/*"),
         ROOT / "pyproject.toml",
         ROOT / "README.md",
+        ROOT / ".env.example",
+        ROOT / "Dockerfile",
+        *ROOT.glob(".github/**/*"),
     ]
     hits = []
     for path in paths:

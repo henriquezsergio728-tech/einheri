@@ -1,10 +1,26 @@
 [project]
 name = "einheri"
 version = "0.1.0"
-description = "Local-first Einheri Phase 1 orchestration service"
+description = "Governed, local-first AI runtime with host-authorized tools, knowledge, MCP, and APIs"
+readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Serge728" }]
+keywords = ["ai", "llm", "local-first", "ollama", "mcp", "governance", "runtime"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Framework :: FastAPI",
+  "Intended Audience :: Developers",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
 dependencies = [
   "fastapi>=0.115.0",
   "httpx>=0.27.0",
@@ -26,6 +42,13 @@ dev = [
 [project.scripts]
 ein = "einheri.cli.main:app"
 
+[project.urls]
+Homepage = "https://github.com/henriquezsergio728-tech/einheri"
+Source = "https://github.com/henriquezsergio728-tech/einheri"
+Documentation = "https://github.com/henriquezsergio728-tech/einheri/tree/main/docs"
+Issues = "https://github.com/henriquezsergio728-tech/einheri/issues"
+Changelog = "https://github.com/henriquezsergio728-tech/einheri/blob/main/CHANGELOG.md"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -36,10 +59,12 @@ packages = ["src/einheri"]
 [tool.hatch.build.targets.sdist]
 include = [
   "/CHANGELOG.md",
+  "/CODE_OF_CONDUCT.md",
   "/CONTRIBUTING.md",
   "/Dockerfile",
   "/LICENSE",
   "/README.md",
+  "/SECURITY.md",
   "/config",
   "/docs",
   "/examples",
