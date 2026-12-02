@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-01
+
+### Fixed
+
+- MCP server JWKS verification rejected tokens signed with a rotated key under
+  PyJWT >= 2.14, because of PyJWT's new 30-second refresh cooldown for unknown key IDs.
+  Installs of 0.1.0 resolve PyJWT 2.15.1, so 0.1.0 users of JWKS mode should upgrade.
+
+### Security
+
+- Require `pyjwt[crypto]>=2.15.1`. `uv.lock` is refreshed for certifi, httpx2, mcp,
+  opentelemetry-api, and PyJWT advisories.
+
+### Notes
+
+- JWKS refresh is no longer rate-limited by PyJWT (`cooldown_duration=0`), so each token
+  with an unknown key ID triggers one bounded JWKS fetch. See `TODO.md` `P1-14`.
+
 ## 0.1.0 - 2026-12-01
 
 - Phase 7A public repository preparation: GitHub Actions CI (Ruff, pytest on Python 3.12

@@ -52,11 +52,12 @@ launch.
 - [x] tag rulesets: `tags-immutable` `28448332` and `release-tag-creation` `28448334` (2026-12-01, `P0b-03`)
 - [x] `release` environment restricted to `v*` tags (2026-12-01, `P0b-04`)
 - [x] secret scanning and push protection enabled (0 alerts); Dependabot alerts and security updates enabled (2026-12-01, `P0b-05`)
-- [ ] release workflow passes for the first `v0.1.0` tag (`P0b-06`)
+- [x] release workflow passes for the first `v0.1.0` tag: run `46577087761`, published as a prerelease (2026-12-01, `P0b-06`)
+- [x] Dependabot alerts triaged: 26 resolved, 0 open (2026-12-01, `P0b-08`)
 
 ## Optional Enhancements
 
 - [ ] live Open WebUI GUI acceptance (`P1-03`)
 - [ ] recorded demo or screenshots
-- [ ] packaged release artifacts attached to the first GitHub Release (`P0b-06`)
+- [x] packaged release artifacts attached to the first GitHub Release; checksums verified (2026-12-01, `P0b-06`)
 - [x] CI badge in README (renders `passing` publicly)
