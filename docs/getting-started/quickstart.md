@@ -19,21 +19,55 @@ ollama pull qwen3:8b
 ollama pull qwen3-embedding:0.6b
 ```
 
-## 2. Install Einheri
+## 2. Install the `ein` CLI
 
-Recommended user install from a release wheel:
+There are two ways to install. Use **A** to run Einheri and **B** to work on its code.
+
+### A. Install a release wheel (recommended)
+
+Download the wheel and its checksums from the
+[v0.1.1 release](https://github.com/henriquezsergio728-tech/einheri/releases/tag/v0.1.1),
+then verify the wheel before installing it:
 
 ```bash
-uv tool install ./einheri-0.1.1-py3-none-any.whl
-ein --version
+mkdir -p ~/einheri-release && cd ~/einheri-release
+curl -fLO https://github.com/henriquezsergio728-tech/einheri/releases/download/v0.1.1/einheri-0.1.1-py3-none-any.whl
+curl -fLO https://github.com/henriquezsergio728-tech/einheri/releases/download/v0.1.1/SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-For development from a source checkout only:
+Expected output: `einheri-0.1.1-py3-none-any.whl: OK`. Do not install the wheel if the check
+fails. `--ignore-missing` skips the sdist and SBOM entries that you did not download.
+
+Install it as an isolated tool and check that it works:
 
 ```bash
-UV_CACHE_DIR=/tmp/einheri-uv-cache uv sync --extra dev
-UV_CACHE_DIR=/tmp/einheri-uv-cache uv run ein --version
+uv tool install ~/einheri-release/einheri-0.1.1-py3-none-any.whl && ein --version
 ```
+
+Expected output: `einheri 0.1.1`.
+
+- Einheri releases are currently marked as prereleases, and GitHub's
+  `releases/latest/download/...` URLs skip prereleases. Use the versioned URLs above.
+- Pass the wheel's **absolute** path. A relative path like `./einheri-...whl` is resolved
+  from your current directory and fails with `Distribution not found` elsewhere.
+- If the install succeeds but `ein: command not found` appears, `~/.local/bin` isn't on
+  your `PATH`. Run `uv tool update-shell` and open a new terminal.
+- To upgrade or reinstall: `uv tool install --force <path-to-wheel>`
+- To remove it: `uv tool uninstall einheri`
+
+### B. Run from source (development)
+
+```bash
+git clone https://github.com/henriquezsergio728-tech/einheri.git ~/einheri && cd ~/einheri && uv sync --extra dev && uv run ein --version
+```
+
+`--extra dev` installs the test and lint tools. They are declared as an optional extra in
+`pyproject.toml`, so `uv sync --dev` does not install them. Run `uv` commands **inside the
+repo**, because `uv` looks for `pyproject.toml` in the current directory or a parent. In
+this mode, prefix every command with `uv run` (for example `uv run ein doctor`).
+
+To contribute changes, fork the repository first; see [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ## 3. Diagnose First Run
 
