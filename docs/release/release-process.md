@@ -35,9 +35,9 @@ See [external consumer acceptance](external-consumer-acceptance.md).
 ## Cutting a Release
 
 1. Confirm `version` in `pyproject.toml` and the fallback in `src/einheri/version.py` are
-   the intended release version, for example `0.1.0`.
+   the intended release version, for example `0.1.1`.
 2. In `CHANGELOG.md`, rename or copy the "Unreleased" content into a section headed
-   `## 0.1.0` (optionally `## 0.1.0 - YYYY-MM-DD`). The release workflow uses this section
+   `## 0.1.1` (optionally `## 0.1.1 - YYYY-MM-DD`). The release workflow uses this section
    as the release notes and fails if it is missing or empty.
 3. Commit with sign-off and merge to `main` through the normal pull request flow.
 4. Create an annotated tag on that `main` commit and push it:
@@ -45,9 +45,9 @@ See [external consumer acceptance](external-consumer-acceptance.md).
    ```bash
    git switch main
    git pull --ff-only origin main
-   python scripts/check-release-tag.py v0.1.0
-   git tag -a v0.1.0 -m "Einheri 0.1.0"
-   git push origin v0.1.0
+   python scripts/check-release-tag.py v0.1.1
+   git tag -a v0.1.1 -m "Einheri 0.1.1"
+   git push origin v0.1.1
    ```
 
 5. Watch the **Release** workflow in GitHub Actions. It:
@@ -62,9 +62,11 @@ See [external consumer acceptance](external-consumer-acceptance.md).
    wheel with `uv tool install`, and run `ein --version` and `ein doctor`.
 7. Publish the draft in the GitHub UI. Announcements need separate maintainer approval.
 
-If the workflow fails before the draft is created, fix the problem on `main` and push a new
-tag for a new version, or (only if nothing was published) delete the remote tag and retag.
-Never move or rewrite a tag after its release has been published.
+Release tags are immutable. The `tags-immutable` ruleset has no bypass, so a pushed `v*`
+tag cannot be deleted or moved, even by an admin. Run `scripts/check-release-tag.py` and
+make sure `main` CI is green **before** pushing the tag. If the release workflow fails
+after the tag is pushed, fix the problem on `main`, bump the patch version (for example
+from `0.1.1` to `0.1.2`), add its changelog section, and tag that version.
 
 Historical milestone tags (`einheri-phase6a` … `einheri-phase6f`) do not match `v*` and
 never trigger the release workflow.
@@ -73,8 +75,9 @@ never trigger the release workflow.
 
 - The workflow uses only the job-scoped `GITHUB_TOKEN`. No repository secrets are needed.
 - Only the final `publish` job has `contents: write`. All other jobs are read-only.
-- The `publish` job runs in the `release` environment. Add required reviewers to that
-  environment to require explicit approval before the draft is created.
+- The `publish` job runs in the `release` environment, which is restricted to `v*` tags.
+  It currently has no required reviewers. Add reviewers to require explicit approval
+  before the draft is created.
 - Protect `v*` tags with a tag ruleset so only maintainers can create them. See
   [GitHub publication](github-publication.md).
 

@@ -251,7 +251,7 @@ Recorded 2026-12-01: the `release` environment exists, with deployments restrict
 and no required reviewers. The workflow creates the draft without an approval pause.
 Review happens on the draft before publishing.
 
-### 12. Create the Initial GitHub Release (`P0b-06`, in progress)
+### 12. Create the Initial GitHub Release (`P0b-06`, done 2026-12-01)
 
 Follow [release process](release-process.md):
 
@@ -262,6 +262,14 @@ Follow [release process](release-process.md):
 4. Review the draft prerelease the workflow creates, verify checksums, and test-install
    the wheel.
 5. Publish the draft.
+
+Recorded 2026-12-01: `v0.1.0` was published as a prerelease from Release workflow run
+`46577087761`. Checksums were verified, and the installed wheel reports `0.1.0`.
+
+After going public, Dependabot raised 26 alerts on the locked dependencies (`P0b-08`).
+They were resolved by PR #9, which refreshed `uv.lock`, and by the JWKS fix PR, leaving 0
+open. The JWKS fix ships in `0.1.1` through the same [release process](release-process.md),
+with no additional repository configuration.
 
 ---
 
@@ -277,7 +285,7 @@ From a logged-out browser:
 - External links resolve, including the advisory form link in SECURITY.md and
   `.github/ISSUE_TEMPLATE/config.yml`. The form itself needs a signed-in, non-collaborator
   account.
-- The `v0.1.0` release shows its artifacts and `SHA256SUMS`.
+- The latest release (`v0.1.1` once published) shows its artifacts and `SHA256SUMS`.
 - Insights → Community Standards shows every item as complete.
 - No unintended files in the tree.
 

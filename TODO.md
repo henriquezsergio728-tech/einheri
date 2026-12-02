@@ -270,9 +270,9 @@ free. So:
 
 #### P0b-06: First `v0.1.0` release
 
-- **Status:** In progress (2026-12-01). The release PR moves the changelog into
-  `## 0.1.0 - 2026-12-01`, and `scripts/check-release-tag.py v0.1.0` passes locally.
-  Remaining: merge the PR, push the tag, review the draft, and publish.
+- **Status:** Done (2026-12-01). `v0.1.0` is published as a prerelease from Release workflow run
+  `46577087761`. The downloaded artifacts pass `sha256sum -c SHA256SUMS`, and the
+  installed wheel reports `0.1.0`.
 - **Description:** `release.yml` requires a `## 0.1.0` section in `CHANGELOG.md` and a
   `v0.1.0` tag on `main`. It reruns CI, builds and verifies artifacts, and creates a
   **draft** prerelease that the maintainer reviews and publishes.
@@ -286,6 +286,24 @@ free. So:
   `ein --version` prints `0.1.0`.
 - **Contributor type:** Maintainer
 
+#### P0b-08: Triage Dependabot alerts
+
+- **Status:** Done (2026-12-01). There were 26 Dependabot alerts after the repository went
+  public. They were resolved by PR #9, which refreshed `uv.lock`, and by the JWKS fix PR,
+  which requires PyJWT 2.15.1. 0 alerts are open.
+- **Description:** Making the repository public enabled Dependabot alerts on the locked
+  dependency set. Each alert must be fixed or triaged with a documented reason before the
+  announcement.
+- **Expected outcome:** No open Dependabot alerts at announcement time. Any dependency
+  upgrade that changes behavior is caught by the test suite.
+- **Area:** `uv.lock`, `pyproject.toml`, GitHub Security tab
+- **Dependencies:** P0b-05
+- **Skills:** Dependency management, security triage
+- **Acceptance criteria:** The Security tab shows 0 open Dependabot alerts, and the full
+  test suite passes on the refreshed lockfile. Behavior changes from upgrades are fixed in
+  Einheri, not hidden by pinning (see the PyJWT 2.14 JWKS regression and `P1-13`).
+- **Contributor type:** Maintainer
+
 #### P0b-07: Maintainer approval of the public announcement
 
 - **Status:** Planned
@@ -296,7 +314,7 @@ free. So:
   compatibility.
 - **Expected outcome:** An approved announcement.
 - **Area:** External
-- **Dependencies:** All other P0a and P0b items
+- **Dependencies:** All other P0a and P0b items, including P0b-08
 - **Skills:** Technical writing
 - **Acceptance criteria:** The anonymous-view checklist in
   [docs/release/github-publication.md](docs/release/github-publication.md), step 13,
@@ -530,6 +548,43 @@ starting, so work is not duplicated.
     owner), and each one is triaged into an issue that either pins a range or fixes
     Einheri.
 - **Contributor type:** Intermediate
+
+### P1-14: Rate-limit forced JWKS refreshes in `McpJwksTokenVerifier`
+
+- **Status:** Planned
+- **Labels:** `security-hardening`
+- **Description:** To keep key rotation working under PyJWT >= 2.14, `McpJwksTokenVerifier`
+  creates `PyJWKClient` with `cooldown_duration=0` (`src/einheri/mcp_server/auth.py`). Each
+  token whose `kid` is not in the cached JWK Set therefore triggers one JWKS fetch.
+  Fetches are serialized by PyJWKClient's lock and bounded by the configured timeout, but
+  not rate-limited, so unauthenticated callers can cause one outbound fetch per request.
+  PyJWT's own cooldown is not usable here: it starts at *every* successful fetch,
+  including the initial one, which rejects a freshly rotated key for up to 30 seconds.
+  Instead, Einheri should track its own forced-refresh timestamp.
+- **Expected outcome:** A rotated key is accepted immediately on its first use. A stream of
+  tokens with unknown `kid`s causes at most one forced JWKS refresh per configurable
+  interval of N seconds.
+- **Area:** `src/einheri/mcp_server/auth.py`, `src/einheri/config.py`
+  (`mcp_server_auth`), `tests/unit/test_mcp_server.py`
+- **Dependencies:** None
+- **Skills:** Python, JWT/JWKS, concurrency, security design
+- **Acceptance criteria:**
+  - The first unknown `kid` after the cache was populated forces one refresh immediately.
+    Further unknown-`kid` lookups within N seconds do not refetch and fail closed (`None`).
+  - Normal cache expiry (`jwks_cache_ttl_seconds`) refreshes do not start the
+    forced-refresh interval.
+  - Timestamps are monotonic, and updates are thread-safe (verification runs in worker
+    threads).
+  - A JWKS outage still fails closed for unknown keys, while cached keys keep working
+    within the TTL.
+  - No exception path turns into a successful verification.
+  - `test_mcp_server_jwks_verifier_caches_rotates_and_fails_closed_on_outage` is extended,
+    not weakened. It asserts immediate rotation, the per-interval refresh bound (via the
+    fixture's request count), and fail-closed behavior during an outage.
+  - Any new setting has a safe default and a documented environment variable, and passes
+    maintainer review as an authentication change (see CONTRIBUTING.md, "High-Risk
+    Changes").
+- **Contributor type:** Advanced
 
 ---
 

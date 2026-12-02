@@ -24,7 +24,7 @@ ollama pull qwen3-embedding:0.6b
 Recommended user install from a release wheel:
 
 ```bash
-uv tool install ./einheri-0.1.0-py3-none-any.whl
+uv tool install ./einheri-0.1.1-py3-none-any.whl
 ein --version
 ```
 
